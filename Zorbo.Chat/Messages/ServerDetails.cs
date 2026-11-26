@@ -1,14 +1,25 @@
-﻿using System.ComponentModel.DataAnnotations;
-
-namespace Zorbo.Chat.Messages
+﻿namespace Zorbo.Chat.Messages
 {
-    [ChatMessage(MessageId.SERVER_DETAILS)]
-    public class ServerDetails
+    public class ServerDetails : Observable
     {
-        [StringLength(128)]
-        public string Name { get; set; }
+        ServerProfile profile = null;
 
-        [StringLength(1024)]
-        public string Topic { get; set; }
+        string hostName = string.Empty;
+        ushort hostPort = 9999;
+
+        public ServerProfile Profile {
+            get { return profile; }
+            set { SetProperty(ref profile, value); }
+        }
+
+        public string HostName {
+            get { return hostName; }
+            set { SetProperty(ref hostName, value); }
+        }
+
+        public ushort HostPort {
+            get { return hostPort; }
+            set { SetProperty(ref hostPort, value); }
+        }
     }
 }

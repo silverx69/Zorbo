@@ -1,0 +1,14 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Zorbo.Chat\Zorbo.Chat.csproj" />
+    <ProjectReference Include="..\Zorbo.Core\Zorbo.Core.csproj" />
+  </ItemGroup>
+
+</Project>

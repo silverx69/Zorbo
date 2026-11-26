@@ -12,10 +12,10 @@ namespace Zorbo.Data
         }
 
         public abstract T Read(ZBinaryReader reader);
-        public abstract Task<T> ReadAsync(ZBinaryReader reader);
+        public abstract Task<T> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default);
 
         public abstract void Write(ZBinaryWriter writer, T value);
-        public abstract Task WriteAsync(ZBinaryWriter writer, T value);
+        public abstract Task WriteAsync(ZBinaryWriter writer, T value, CancellationToken cancellationToken = default);
     }
 
     public abstract class BinaryConverter

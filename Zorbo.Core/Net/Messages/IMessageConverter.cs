@@ -1,22 +1,30 @@
-﻿using Zorbo.Data;
+﻿using System.Text.Json.Serialization;
+using Zorbo.Data;
 
 namespace Zorbo.Net.Messages
 {
     public class MessageResult
     {
         public ushort Id { get; set; }
+
         public object Message { get; set; }
 
-        public MessageResult() { }
-        public MessageResult(ushort id, object message) {
+        [BinaryIgnore, JsonIgnore]
+        public MessageType Type { get; set; }
+
+        public MessageResult(ControlMessage message) 
+            : this(0, MessageType.Binary, message) { }
+
+        public MessageResult(ushort id, MessageType msgType, object message) {
             Id = id;
+            Type = msgType;
             Message = message;
         }
     }
 
     public interface IMessageConverter
     {
-        Task WriteAsync(ZBinaryWriter writer, object value, MessageType type);
-        Task<MessageResult> ReadAsync(ZBinaryReader reader, MessageType type);
+        Task WriteAsync(ZBinaryWriter writer, object value, MessageType type, CancellationToken cancellationToken = default);
+        Task<MessageResult> ReadAsync(ZBinaryReader reader, MessageType type, CancellationToken cancellationToken = default);
     }
 }

@@ -1,0 +1,50 @@
+﻿@page "/"
+@inject ChatServer ChatServer
+@implements IDisposable
+<div class="d-flex-col-expand server">
+    @if (string.IsNullOrEmpty(error)) {
+        <h3>Zorbo server is: @(ChatServer.IsRunning ? "Running" : "Stopped")</h3>
+        <p>Users: @(ChatServer.Clients.Count)</p>
+        <button class="btn btn-primary" @onclick="StartStopClicked">@(ChatServer.IsRunning ? "Stop" : "Start")</button>
+    }
+    else {
+        @error
+    }
+</div>
+@code {
+    static bool firstRun = true;
+    string error = string.Empty;
+
+    protected override async Task OnInitializedAsync() {
+        ChatServer.PropertyChanged += OnServerPropertyChanged;
+        try {
+            if (firstRun && !ChatServer.IsRunning) {
+                firstRun = false;
+
+                if (ChatServer.Settings is null)
+                    await ChatServer.LoadSettingsAsync();
+
+                if (ChatServer.Settings.AutoStart)
+                    await ChatServer.StartAsync();
+            }
+        }
+        catch(Exception ex) {
+            error = "Error: " + ex.Message;
+        }
+    }
+
+    private async void OnServerPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StartStopClicked() {
+        if (ChatServer.IsRunning)
+            await ChatServer.StopAsync();
+        else
+            await ChatServer.StartAsync();
+    }
+
+    public void Dispose() {
+        ChatServer.PropertyChanged -= OnServerPropertyChanged;
+    }
+}

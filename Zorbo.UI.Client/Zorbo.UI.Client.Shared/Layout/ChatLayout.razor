@@ -1,0 +1,21 @@
+﻿@inject ZorboApp ZorboApp
+@inject NavigationManager Navigation
+@implements IDisposable
+
+@foreach (var chat in ZorboApp.Chats) {
+    <ChatRoom @key="@chat" Chat="@chat" />
+}
+
+@code {
+    protected override void OnInitialized() {
+        ZorboApp.Chats.CollectionChanged += OnChatCollectionChanged;
+    }
+
+    private async void OnChatCollectionChanged(object sender, NotifyCollectionChangedEventArgs e) {
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose() {
+        ZorboApp.Chats.CollectionChanged -= OnChatCollectionChanged;
+    }
+}

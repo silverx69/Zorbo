@@ -1,0 +1,26 @@
+﻿@implements IDisposable
+<div class="d-flex-row writing@(User.IsWriting ? "" : " hide")">
+    <img src="_content/Zorbo.UI.Shared/img/writing.png" alt="Writing" />
+    <span>@(User.Username) is typing...</span>
+</div>
+@code {
+    [Parameter]
+    public ZorboUser User { get; set; }
+
+    protected override void OnInitialized() {
+        User.PropertyChanged += OnUserPropertyChanged;
+    }
+
+    private async void OnUserPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboUser.IsWriting):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        User.PropertyChanged -= OnUserPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

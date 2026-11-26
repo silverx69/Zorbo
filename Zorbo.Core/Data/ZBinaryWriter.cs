@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Buffers.Binary;
+using System.Text;
 
 namespace Zorbo.Data
 {
@@ -44,13 +45,16 @@ namespace Zorbo.Data
             BaseStream.SetLength(0);
         }
 
-        public virtual Task FlushAsync() {
-            return BaseStream.FlushAsync();
+        public virtual ValueTask FlushAsync(CancellationToken cancellationToken = default) {
+            return new(BaseStream.FlushAsync(cancellationToken));
         }
-
 
         public override void Write(byte[] buffer) {
             Write(buffer, 0, buffer.Length);
+        }
+
+        public void Write(ReadOnlyMemory<byte> buffer) {
+            BaseStream.Write(buffer.Span);
         }
 
         public override void Write(byte[] buffer, int index, int count) {
@@ -58,41 +62,104 @@ namespace Zorbo.Data
             BaseStream.Write(buffer, index, count);
         }
 
-        public virtual Task WriteAsync(byte[] buffer) {
-            return WriteAsync(buffer, 0, buffer.Length);
+        public virtual ValueTask WriteAsync(byte[] buffer, CancellationToken cancellationToken = default) {
+            return WriteAsync(buffer, 0, buffer.Length, cancellationToken);
         }
 
-        public virtual async Task WriteAsync(byte[] buffer, int index, int count) {
+        public virtual ValueTask WriteAsync(byte[] buffer, int index, int count, CancellationToken cancellationToken = default) {
             ArgumentNullException.ThrowIfNull(buffer, nameof(buffer));
-            await BaseStream.WriteAsync(buffer.AsMemory(index, count));
+            return BaseStream.WriteAsync(buffer.AsMemory(index, count), cancellationToken);
         }
 
+        public virtual ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) {
+            if (buffer.IsEmpty)
+                return ValueTask.CompletedTask;
+            return BaseStream.WriteAsync(buffer, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(bool value) => Write(value);
+        public virtual ValueTask WriteAsync(bool value, CancellationToken cancellationToken = default) {
+            return WriteAsync([Convert.ToByte(value)], cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(sbyte value) => Write(value);
+        public virtual ValueTask WriteAsync(sbyte value, CancellationToken cancellationToken = default) {
+            return WriteAsync([Convert.ToByte(value)], cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(byte value) => Write(value);
+        public virtual ValueTask WriteAsync(byte value, CancellationToken cancellationToken = default) {
+            return WriteAsync([value], cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(short value) => Write(value);
+        public virtual ValueTask WriteAsync(short value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(short)];
+            BinaryPrimitives.WriteInt16LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(ushort value) => Write(value);
+        public virtual ValueTask WriteAsync(ushort value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(ushort)];
+            BinaryPrimitives.WriteUInt16LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(int value) => Write(value);
+        public virtual ValueTask WriteAsync(int value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(uint value) => Write(value);
+        public virtual ValueTask WriteAsync(uint value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(uint)];
+            BinaryPrimitives.WriteUInt32LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(long value) => Write(value);
+        public virtual ValueTask WriteAsync(long value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(ulong value) => Write(value);
+        public virtual ValueTask WriteAsync(ulong value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(ulong)];
+            BinaryPrimitives.WriteUInt64LittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(float value) => Write(value);
+        public virtual ValueTask WriteAsync(float value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(float)];
+            BinaryPrimitives.WriteSingleLittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(double value) => Write(value);
+        public virtual ValueTask WriteAsync(double value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(double)];
+            BinaryPrimitives.WriteDoubleLittleEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
 
-        public virtual async Task WriteAsync(decimal value) => Write(value);
+        public virtual async ValueTask WriteAsync(decimal value, CancellationToken cancellationToken = default) {
+            int[] bits = decimal.GetBits(value);
+            for (int i = 0; i < bits.Length; i++) {
+                await WriteAsync(bits[i], cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
 
-        public virtual async Task WriteAsync(char value) => Write(value);
+        public virtual ValueTask WriteAsync(char value, CancellationToken cancellationToken = default) {
+            return WriteAsync(Encoding.GetBytes([value]), cancellationToken);
+        }
+
+        public virtual ValueTask WriteAsync(char[] value, bool prefix = true, CancellationToken cancellationToken = default) {
+            if (prefix)
+                Write7BitEncodedInt(Encoding.GetByteCount(value));
+            return WriteAsync(Encoding.GetBytes(value), cancellationToken);
+        }
+
+        public virtual ValueTask WriteAsync(char[] value, int index, int count, bool prefix = true, CancellationToken cancellationToken = default) {
+            if (prefix)
+                Write7BitEncodedInt(Encoding.GetByteCount(value.AsMemory(index, count).ToArray()));
+            return WriteAsync(Encoding.GetBytes(value, index, count), cancellationToken);
+        }
 
         public override void Write(string value) {
             Write(value, true);
@@ -106,20 +173,118 @@ namespace Zorbo.Data
             }
             else {
                 Write(Encoding.GetBytes(value));
-                //Write((byte)0);
             }
         }
 
-        public virtual async Task WriteAsync(string value, bool prefix = true) {
+        public virtual ValueTask WriteAsync(string value, CancellationToken cancellationToken = default) {
+            return WriteAsync(value, true, cancellationToken);
+        }
+
+        public virtual ValueTask WriteAsync(string value, bool prefix, CancellationToken cancellationToken = default) {
             value ??= string.Empty;
             if (prefix) {
                 Write7BitEncodedInt(Encoding.GetByteCount(value));
-                await WriteAsync(Encoding.GetBytes(value));
+                return WriteAsync(Encoding.GetBytes(value), cancellationToken);
             }
             else {
-                await WriteAsync(Encoding.GetBytes(value));
-                //await WriteAsync((byte)0);
+                return WriteAsync(Encoding.GetBytes(value), cancellationToken);
             }
+        }
+
+        public virtual void WriteBigEndian(short value) {
+            Memory<byte> tmp = new byte[sizeof(short)];
+            BinaryPrimitives.WriteInt16BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(ushort value) {
+            Memory<byte> tmp = new byte[sizeof(ushort)];
+            BinaryPrimitives.WriteUInt16BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(int value) {
+            Memory<byte> tmp = new byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(uint value) {
+            Memory<byte> tmp = new byte[sizeof(uint)];
+            BinaryPrimitives.WriteUInt32BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(long value) {
+            Memory<byte> tmp = new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(ulong value) {
+            Memory<byte> tmp = new byte[sizeof(ulong)];
+            BinaryPrimitives.WriteUInt64BigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(float value) {
+            Memory<byte> tmp = new byte[sizeof(float)];
+            BinaryPrimitives.WriteSingleBigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual void WriteBigEndian(double value) {
+            Memory<byte> tmp = new byte[sizeof(double)];
+            BinaryPrimitives.WriteDoubleBigEndian(tmp.Span, value);
+            Write(tmp);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(short value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(short)];
+            BinaryPrimitives.WriteInt16BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(ushort value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(ushort)];
+            BinaryPrimitives.WriteUInt16BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(int value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(uint value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(uint)];
+            BinaryPrimitives.WriteUInt32BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(long value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(ulong value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(ulong)];
+            BinaryPrimitives.WriteUInt64BigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(float value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(float)];
+            BinaryPrimitives.WriteSingleBigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual ValueTask WriteBigEndianAsync(double value, CancellationToken cancellationToken = default) {
+            Memory<byte> tmp = new byte[sizeof(double)];
+            BinaryPrimitives.WriteDoubleBigEndian(tmp.Span, value);
+            return WriteAsync(tmp, cancellationToken);
         }
 
         public byte[] ToArray() {
@@ -135,14 +300,14 @@ namespace Zorbo.Data
             return b;
         }
 
-        public async Task<byte[]> ToArrayAsync() {
+        public async Task<byte[]> ToArrayAsync(CancellationToken cancellationToken = default) {
             long i = Position;
             byte[] b = new byte[Length];
             if (!BaseStream.CanSeek)
-                await BaseStream.ReadExactlyAsync(b.AsMemory(0, (int)Length));
+                await BaseStream.ReadExactlyAsync(b.AsMemory(0, (int)Length), cancellationToken);
             else {
                 Position = 0;
-                await BaseStream.ReadExactlyAsync(b.AsMemory(0, (int)Length));
+                await BaseStream.ReadExactlyAsync(b.AsMemory(0, (int)Length), cancellationToken);
                 Position = i;
             }
             return b;

@@ -1,0 +1,97 @@
+﻿@inject ZorboApp ZorboApp
+@inject ZorboInterop ZorboInterop
+@implements IDisposable
+<div class="d-flex-col-expand chatroom@(IsActive ? "" : " hide")">
+    <div class="d-flex-row-expand cont">
+        <div class="d-flex-col w-100 area">
+            <div class="d-flex-row-expand chat">
+                <ChatScreen @ref="@chatScreen" OnReady="@OnChatScreenReady" />
+                <UserWriting User="@Private.User" />
+            </div>
+            <ChatInput @ref="@chatInput"
+                OnAttach="@OnAttachClicked"
+                OnWrite="@OnWritingChanged"
+                OnSend="OnSendClicked" />
+            <InputFile @ref="@inputFile" OnChange="@OnFileSelected" accept="image/*" hidden />
+        </div>
+    </div>
+</div>
+@code {
+    ChatScreen chatScreen;
+    ChatInput chatInput;
+    InputFile inputFile;
+
+    bool IsActive =>
+        ZorboApp.CurrentPage == "chatrooms" &&
+        ZorboApp.ActiveChat == Chat &&
+        Chat.ActivePrivate == Private;
+
+    [Parameter]
+    public ZorboChat Chat { get; set; }
+
+    [Parameter]
+    public ZorboPrivate Private { get; set; }
+
+    protected override async Task OnInitializedAsync() {
+        Chat.PropertyChanged += OnChatPropertyChanged;
+        ZorboApp.PropertyChanged += OnChatPropertyChanged;
+        Private.MessageReceived += OnPrivateMessage;
+        await ZorboApp.LoadAsync();
+        await ZorboInterop.InitializeAsync();
+    }
+
+    private void OnChatScreenReady() {
+
+    }
+
+    private async Task OnAttachClicked() {
+        if (Chat.IsConnected) {
+            await ZorboInterop.AttachFileAsync(chatScreen, inputFile.Element.Value);
+        }
+    }
+
+    private void OnFileSelected(InputFileChangeEventArgs e) {
+        if (e.FileCount > 0) {
+            //await Chat.ShareFileAsync(e.File);
+        }
+    }
+
+    private async Task OnPrivateMessage(ZorboPrivate sender, MessageEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddPrivateAsync(chatScreen, e.User, e.Message);
+        await chatScreen.PostProcessMessage(e.User, e.Message);
+    }
+
+    private async Task OnSendClicked(string input) {
+        if (Chat.IsConnected) {
+            Chat.Send(new ClientPrivate(Private.User.Guid, input));
+            // add our own message to the screen
+            var myUser = Chat.MyUser;
+            await chatScreen.InsertTime();
+            await ZorboInterop.AddPrivateAsync(chatScreen, myUser, input);
+            await chatScreen.PostProcessMessage(myUser, input);
+        }
+        else await ZorboInterop.AddAnnounceAsync(chatScreen, "Not connected.");
+    }
+
+    private void OnWritingChanged(bool isWriting) {
+        Chat.Send(new ClientWriting(isWriting));
+    }
+
+    private async void OnChatPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboApp.CurrentPage):
+            case nameof(ZorboApp.ActiveChat):
+            case nameof(ZorboChat.ActivePrivate):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        Chat.PropertyChanged -= OnChatPropertyChanged;
+        ZorboApp.PropertyChanged -= OnChatPropertyChanged;
+        Private.MessageReceived -= OnPrivateMessage;
+        GC.SuppressFinalize(this);
+    }
+}

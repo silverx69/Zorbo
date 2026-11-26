@@ -2,9 +2,11 @@
 {
     public sealed class Frame
     {
-        public long Length { get; set; }
-
         public OpCode OpCode { get; set; }
+
+        public bool IsText => OpCode == OpCode.Text;
+
+        public bool IsBinary => OpCode == OpCode.Binary;
 
         public bool IsMasked { get; set; }
 
@@ -12,15 +14,20 @@
 
         public bool Incomplete { get; set; }
 
+        public long Length { get; set; }
+
         public byte[] Payload { get; set; }
+
+        public long TotalSize { get; set; }
 
         public Frame() { }
 
-        public Frame(OpCode opcode, byte[] payload, bool masked, bool final = true) {
+        public Frame(OpCode opcode, int length, byte[] payload, bool masked, bool final = true) {
             OpCode = opcode;
-            Payload = payload;
             IsMasked = masked;
             IsFinal = final;
+            Length = length;
+            Payload = payload;
         }
     }
 }

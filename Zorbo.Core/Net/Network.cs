@@ -7,24 +7,20 @@ namespace Zorbo.Net
     {
         public static List<IPAddress> GetLocalAddresses() {
             var ips = new List<IPAddress>();
-            foreach (var n in NetworkInterface.GetAllNetworkInterfaces()) {
-                if (n.OperationalStatus != OperationalStatus.Up)
-                    continue;
-                foreach (var u in n.GetIPProperties().UnicastAddresses)
-                    ips.Add(u.Address);
+            try {
+                foreach (var n in NetworkInterface.GetAllNetworkInterfaces()) {
+                    if (n.OperationalStatus != OperationalStatus.Up)
+                        continue;
+                    foreach (var u in n.GetIPProperties().UnicastAddresses)
+                        ips.Add(u.Address);
+                }
             }
+            catch { }
             return ips;
         }
 
-        public static async Task<List<IPAddress>> GetLocalAddressesAsync() {
-            var ips = new List<IPAddress>();
-            foreach (var n in NetworkInterface.GetAllNetworkInterfaces()) {
-                if (n.OperationalStatus != OperationalStatus.Up)
-                    continue;
-                foreach (var u in n.GetIPProperties().UnicastAddresses)
-                    ips.Add(u.Address);
-            }
-            return ips;
+        public static Task<List<IPAddress>> GetLocalAddressesAsync() {
+            return Task.Run(() => GetLocalAddresses());
         }
     }
 }

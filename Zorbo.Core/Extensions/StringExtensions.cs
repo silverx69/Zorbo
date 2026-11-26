@@ -30,7 +30,7 @@ namespace Zorbo
             return false;
         }
 
-        public static bool ContainsAny(this string @string, IEnumerable<String> collection) {
+        public static bool ContainsAny(this string @string, IEnumerable<string> collection) {
             foreach (string str in collection)
                 if (@string.Contains(str)) return true;
 
@@ -62,9 +62,9 @@ namespace Zorbo
         }
 
         public static string ToNativeString(this SecureString secure) {
-            if (secure == null) return string.Empty;
+            if (secure is null)
+                return string.Empty;
             IntPtr ptr = IntPtr.Zero;
-
             try {
                 ptr = Marshal.SecureStringToGlobalAllocUnicode(secure);
                 return Marshal.PtrToStringUni(ptr);
@@ -76,7 +76,7 @@ namespace Zorbo
         }
 
         public static SecureString ToSecureString(this string unsecure) {
-            SecureString ret = new SecureString();
+            var ret = new SecureString();
             foreach (char c in unsecure) ret.AppendChar(c);
             ret.MakeReadOnly();
             return ret;

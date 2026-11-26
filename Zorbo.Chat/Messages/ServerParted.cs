@@ -1,14 +1,14 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using Zorbo.Data.Annotations;
 
 namespace Zorbo.Chat.Messages
 {
     [ChatMessage(MessageId.SERVER_PARTED)]
     public class ServerParted
     {
-        [StringLength(128, MinimumLength = 2)]
-        public string Username { get; set; }
+        [GuidNotEmpty]
+        public Guid Guid { get; set; }
 
         public ServerParted() { }
-        public ServerParted(string username) { Username = username; }
+        public ServerParted(Guid guid) { Guid = guid; }
     }
 }

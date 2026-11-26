@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Zorbo.Chat.Server\Zorbo.Chat.Server.csproj" />
+    <ProjectReference Include="..\..\Zorbo.Chat\Zorbo.Chat.csproj" />
+    <ProjectReference Include="..\..\Zorbo.Core\Zorbo.Core.csproj" />
+    <ProjectReference Include="..\..\Zorbo.UI.Shared\Zorbo.UI.Shared.csproj" />
+    <ProjectReference Include="..\Zorbo.UI.Server.Shared\Zorbo.UI.Server.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="Controllers\" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,26 @@
+{
+  "name": "Zorbo Chat",
+  "short_name": "Zorbo Chat",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#03173d",
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "img/zorbo-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    },
+    {
+      "src": "img/zorbo-128.png",
+      "type": "image/png",
+      "sizes": "128x128"
+    },
+    {
+      "src": "img/zorbo-64.png",
+      "type": "image/png",
+      "sizes": "64x64"
+    }
+  ]
+}

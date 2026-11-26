@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <RootNamespace>Zorbo</RootNamespace>
@@ -14,6 +14,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Zorbo.Chat.Client\Zorbo.Chat.Client.csproj" />
+    <ProjectReference Include="..\Zorbo.Chat.Server\Zorbo.Chat.Server.csproj" />
     <ProjectReference Include="..\Zorbo.Chat\Zorbo.Chat.csproj" />
     <ProjectReference Include="..\Zorbo.Core\Zorbo.Core.csproj" />
   </ItemGroup>

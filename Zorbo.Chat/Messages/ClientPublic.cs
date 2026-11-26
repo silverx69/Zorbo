@@ -7,5 +7,9 @@ namespace Zorbo.Chat.Messages
     {
         [StringLength(1024)]
         public string Message { get; set; }
+
+        public ClientPublic() { }
+
+        public ClientPublic(string message) { Message = message; }
     }
 }

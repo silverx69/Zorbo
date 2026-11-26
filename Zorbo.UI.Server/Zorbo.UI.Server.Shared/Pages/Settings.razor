@@ -1,0 +1,51 @@
+﻿@page "/settings"
+@inject ChatServer ChatServer
+<div class="d-flex-col-expand settings">
+    <h3>Settings</h3>
+    <EditForm Model="ChatServer.Settings">
+        <DataAnnotationsValidator />
+        <ValidationSummary />
+        <div class="mb-3">
+            <div class="row g-3 align-items-center">
+                <div class="col-auto" style="min-width:120px">
+                    <label class="col-form-label" for="setName">Name: </label>
+                </div>
+                <div class="col-auto d-flex-col-expand">
+                    <InputText id="setName" class="form-control" @bind-Value="ChatServer.Settings.Profile.Name" />
+                </div>
+            </div>
+            <ValidationMessage class="form-text" For="() => ChatServer.Settings.Profile.Name" />
+        </div>
+        <div class="mb-3">
+            <div class="row g-3 align-items-center">
+                <div class="col-auto" style="min-width:120px">
+                    <label class="col-form-label" for="setTopic">Topic: </label>
+                </div>
+                <div class="col-auto d-flex-col-expand">
+                    <InputText id="setTopic" class="form-control" @bind-Value="ChatServer.Settings.Profile.Topic" />
+                </div>
+            </div>
+            <ValidationMessage class="form-text" For="() => ChatServer.Settings.Profile.Topic" />
+        </div>
+        <div class="mb-3">
+            <div class="row g-3 align-items-center">
+                <div class="col-auto" style="min-width:120px">
+                    <label class="col-form-label" for="setPort">Listen Port: </label>
+                </div>
+                <div class="col-auto d-flex-col-expand">
+                    <InputNumber id="setPort" class="form-control" @bind-Value="ChatServer.Settings.ListenPort" aria-describedby="setPortHelp" />
+                </div>
+                <div class="col-auto">
+                    <span id="setPortHelp" class="form-text">
+                        Requires restart
+                    </span>
+                </div>
+            </div>
+            <ValidationMessage class="form-text" For="() => ChatServer.Settings.ListenPort" />
+        </div>
+        <div class="mb-3 form-check">
+            <InputCheckbox id="setAutoStart" class="form-check-input" @bind-Value="ChatServer.Settings.AutoStart" />
+            <label class="form-check-label" for="setAutoStart">Auto start</label>
+        </div>
+    </EditForm>
+</div>

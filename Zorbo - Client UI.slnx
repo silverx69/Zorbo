@@ -1,0 +1,13 @@
+<Solution>
+  <Project Path="Zorbo.Chat.Client/Zorbo.Chat.Client.csproj" Id="6d1c7829-b441-46dc-9aa3-b304137146ea" />
+  <Project Path="Zorbo.Chat.Server/Zorbo.Chat.Server.csproj" Id="7f9ee0a4-564b-4183-a7f6-e41099116f90" />
+  <Project Path="Zorbo.Chat/Zorbo.Chat.csproj" Id="0999f19b-c8a0-4980-867a-033412876c0a" />
+  <Project Path="Zorbo.Core/Zorbo.Core.csproj" Id="8d5ff713-583c-4237-83ae-7fd4677ce7d3" />
+  <Project Path="Zorbo.UI.Client/Zorbo.UI.Client.Shared/Zorbo.UI.Client.Shared.csproj" Id="bb0d7b14-4c37-4413-9170-d4730b1c8f07" />
+  <Project Path="Zorbo.UI.Client/Zorbo.UI.Client.Web.Client/Zorbo.UI.Client.Web.Client.csproj" Id="7612cd74-69f3-43d5-af5e-77714b71f903" />
+  <Project Path="Zorbo.UI.Client/Zorbo.UI.Client.Web/Zorbo.UI.Client.Web.csproj" Id="f66b2e35-2678-4931-890a-dac020b83d0d" />
+  <Project Path="Zorbo.UI.Client/Zorbo.UI.Client/Zorbo.UI.Client.csproj" Id="8ea0fce5-693f-45cc-8456-77f7576ce956">
+    <Deploy />
+  </Project>
+  <Project Path="Zorbo.UI.Shared/Zorbo.UI.Shared.csproj" />
+</Solution>

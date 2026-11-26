@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using Zorbo.Data.Annotations;
 
 namespace Zorbo.Chat.Messages
 {
@@ -11,8 +11,8 @@ namespace Zorbo.Chat.Messages
     [ChatMessage(MessageId.SERVER_PRIVATE_ERROR)]
     public class ServerPrivateError
     {
-        [StringLength(128, MinimumLength = 2)]
-        public string Target { get; set; }
+        [GuidNotEmpty]
+        public Guid Target { get; set; }
 
         public PrivateError Code { get; set; }
     }

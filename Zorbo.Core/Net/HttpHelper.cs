@@ -29,8 +29,7 @@ namespace Zorbo.Net
             "HTTP/1.1 {0} {1}\r\n" +
             "Server: {2}\r\n" +
             "Access-Control-Allow-Origin: *\r\n" +
-            "Connection: keep-alive\r\n" +
-            "Cache-Control: no-store, max-age=0\r\n";
+            "Connection: keep-alive\r\n";
 
 
         const string UPGRADE_TEMPLATE =
@@ -122,6 +121,10 @@ namespace Zorbo.Net
 
         public static byte[] UpgradeWebSocketHeaderBytes(string host, string key, params KeyValuePair<string, string>[] extra_headers) {
             return Encoding.UTF8.GetBytes(UpgradeWebSocketHeader(host, "/", key, extra_headers));
+        }
+
+        public static byte[] UpgradeWebSocketHeaderBytes(string host, Guid guid, params KeyValuePair<string, string>[] extra_headers) {
+            return Encoding.UTF8.GetBytes(UpgradeWebSocketHeader(host, "/", Convert.ToBase64String(guid.ToByteArray()), extra_headers));
         }
 
         public static byte[] UpgradeWebSocketHeaderBytes(Uri uri, Guid guid, params KeyValuePair<string, string>[] extra_headers) {

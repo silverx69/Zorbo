@@ -1,0 +1,170 @@
+﻿@inject ZorboApp ZorboApp
+@inject ZorboInterop ZorboInterop
+@implements IDisposable
+<div class="d-flex-col-expand chatroom@(IsActive ? "" : " hide")">
+    <div class="d-flex-row-expand cont@(IsPublicActive ? "" : " hide")">
+        <div class="d-flex-col w-100 area">
+            <ChatTopic Server="@Chat.Server.Profile" />
+            <div class="d-flex-row-expand chat">
+                <ChatScreen @ref="@chatScreen" OnReady="@OnChatScreenReady" />
+                <ChatWriting Chat="@Chat" />
+            </div>
+            <ChatInput @ref="@chatInput" 
+                OnAttach="@OnAttachClicked"
+                OnWrite="@OnWritingChanged"
+                OnSend="OnSendClicked"/>
+            <InputFile @ref="@inputFile" OnChange="@OnFileSelected" accept="image/*" hidden />
+        </div>
+        <UserList Chat="@Chat" />
+    </div>
+    @if (Chat.PrivateChats.Count > 0) {
+        <div class="d-flex-row-expand cont@(IsPrivateActive ? "" : " hide")">
+            <div class="d-flex-col w-100 area">
+                @foreach (var pvtChat in Chat.PrivateChats) {
+                    <ChatPrivate @key="@pvtChat" Chat="@Chat" Private="@pvtChat" />
+                }
+            </div>
+        </div>
+    }
+</div>
+@code {
+    ChatScreen chatScreen;
+    ChatInput chatInput;
+    InputFile inputFile;
+
+    bool IsActive => 
+        ZorboApp.CurrentPage == "chatrooms" && 
+        ZorboApp.ActiveChat == Chat;
+
+    bool IsPublicActive => !IsPrivateActive;
+    bool IsPrivateActive => Chat.ActivePrivate is not null;
+
+    [Parameter]
+    public ZorboChat Chat { get; set; }
+
+    protected override async Task OnInitializedAsync() {
+        Chat.Connecting += OnConnecting;
+        Chat.Connected += OnConnected;
+        Chat.Rejected += OnRejected;
+        Chat.ServerProfile += OnServerProfile;
+        Chat.UserJoined += OnUserJoined;
+        Chat.UserParted += OnUserParted;
+        Chat.PublicMessage += OnPublicMessage;
+        Chat.ServerShare += OnServerShare;
+        Chat.Exception += OnException;
+        Chat.Disconnected += OnDisconnected;
+        Chat.PropertyChanged += OnChatPropertyChanged;
+        ZorboApp.PropertyChanged += OnChatPropertyChanged;
+        await ZorboApp.LoadAsync();
+        await ZorboInterop.InitializeAsync();
+    }
+
+    private async Task OnChatScreenReady() {
+        if (!Chat.IsConnected) Chat.Connect();
+    }
+
+    private async Task OnConnecting(ZorboChat sender, EventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddAnnounceAsync(chatScreen, "Connecting, please wait...");
+    }
+
+    private async Task OnConnected(ZorboChat sender, EventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddAnnounceAsync(chatScreen, "Connected, logging in...");
+    }
+
+    private async Task OnRejected(ZorboChat sender, RejectedEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddAnnounceAsync(chatScreen, "Unable to connect.");
+    }
+
+    private async Task OnServerProfile(ZorboChat sender, EventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddAnnounceAsync(chatScreen, $"Server: {Chat.Server.Profile.Version}", "navy");
+        await ZorboInterop.AddAnnounceAsync(chatScreen, $"Language: {Chat.Server.Profile.Language}", "navy");
+    }
+
+    private async Task OnUserJoined(ZorboChat sender, UserEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddJoinedAsync(chatScreen, e.User);
+    }
+
+    private async Task OnUserParted(ZorboChat sender, UserEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddPartedAsync(chatScreen, e.User);
+    }
+
+    private async Task OnPublicMessage(ZorboChat sender, MessageEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddPublicAsync(chatScreen, e.User, e.Message);
+        await chatScreen.PostProcessMessage(e.User, e.Message);
+    }
+
+    private async Task OnServerShare(ZorboChat sender, ShareEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddImageAsync(chatScreen, e.User, $"https://{Chat.Server.HostName}:{Chat.Server.HostPort}/{e.Share.Path}");
+    }
+
+    private Task OnException(ZorboChat sender, ExceptionEventArgs e) {
+        if (!string.IsNullOrEmpty(e.Exception.Message))
+            Console.WriteLine("Exception occurred in chat client: " + e.Exception.Message);
+        return Task.CompletedTask;
+    }
+
+    private async Task OnDisconnected(ZorboChat sender, DisconnectEventArgs e) {
+        await chatScreen.InsertTime();
+        await ZorboInterop.AddAnnounceAsync(chatScreen, "Disconnected.");
+    }
+
+    private async Task OnAttachClicked() {
+        if (Chat.IsConnected)
+            await ZorboInterop.AttachFileAsync(chatScreen, inputFile.Element.Value);
+    }
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e) {
+        if (e.FileCount > 0)
+            await Chat.ShareFileAsync(e.File);
+    }
+
+    private void OnSendClicked(string input) {
+        if (input.Equals("/reconnect", StringComparison.OrdinalIgnoreCase))
+            Chat.Reconnect();
+
+        else if (input.Equals("/lag", StringComparison.OrdinalIgnoreCase))
+            Chat.Send(new ClientPing());
+        else
+            Chat.Send(new ClientPublic(input));
+    }
+
+    private void OnWritingChanged(bool isWriting) {
+        Chat.Send(new ClientWriting(isWriting));
+    }
+
+    private async void OnChatPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboApp.CurrentPage):
+            case nameof(ZorboApp.ActiveChat):
+                await InvokeAsync(StateHasChanged);
+                break;
+            case nameof(ZorboChat.Latency):
+                await ZorboInterop.AddAnnounceAsync(chatScreen, string.Format("Latency: {0}", Chat.Latency), "navy");
+                break;
+        }
+    }
+
+    public void Dispose() {
+        Chat.Connecting -= OnConnecting;
+        Chat.Connected -= OnConnected;
+        Chat.Rejected -= OnRejected;
+        Chat.ServerProfile -= OnServerProfile;
+        Chat.UserJoined -= OnUserJoined;
+        Chat.UserParted -= OnUserParted;
+        Chat.PublicMessage -= OnPublicMessage;
+        Chat.ServerShare -= OnServerShare;
+        Chat.Exception -= OnException;
+        Chat.Disconnected -= OnDisconnected;
+        Chat.PropertyChanged -= OnChatPropertyChanged;
+        ZorboApp.PropertyChanged -= OnChatPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

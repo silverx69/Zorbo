@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations;
+using Zorbo.Data.Annotations;
 
 namespace Zorbo.Chat.Messages
 {
@@ -7,8 +8,8 @@ namespace Zorbo.Chat.Messages
     {
         public ulong Id { get; set; }
 
-        [StringLength(128, MinimumLength = 2)]
-        public string Sender { get; set; }
+        [GuidNotEmpty]
+        public Guid Sender { get; set; }
 
         [StringLength(1024)]
         public string Message { get; set; }

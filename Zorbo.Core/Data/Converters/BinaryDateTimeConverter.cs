@@ -6,8 +6,8 @@
             return new DateTime(reader.ReadInt64(), DateTimeKind.Utc).ToLocalTime();
         }
 
-        public override async Task<DateTime> ReadAsync(ZBinaryReader reader) {
-            return new DateTime(await reader.ReadInt64Async(), DateTimeKind.Utc).ToLocalTime();
+        public override async Task<DateTime> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
+            return new DateTime(await reader.ReadInt64Async(cancellationToken), DateTimeKind.Utc).ToLocalTime();
         }
 
         public override void Write(ZBinaryWriter writer, DateTime value) {
@@ -16,10 +16,10 @@
             writer.Write(value.Ticks);
         }
 
-        public override Task WriteAsync(ZBinaryWriter writer, DateTime value) {
+        public override async Task WriteAsync(ZBinaryWriter writer, DateTime value, CancellationToken cancellationToken = default) {
             if (value.Kind != DateTimeKind.Utc)
                 value = value.ToUniversalTime();
-            return writer.WriteAsync(value.Ticks);
+            await writer.WriteAsync(value.Ticks, cancellationToken);
         }
     }
 }

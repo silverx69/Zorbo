@@ -1,4 +1,5 @@
-﻿using Zorbo.Data;
+﻿using System.Security.Cryptography;
+using Zorbo.Data;
 
 namespace Zorbo.Net
 {
@@ -6,125 +7,193 @@ namespace Zorbo.Net
     {
         static readonly Random Random = new();
 
-        public static async Task<byte[]> WriteAsync(Frame frame) {
+        public static async Task<byte[]> WriteAsync(Frame frame, CancellationToken cancellationToken = default) {
             using var writer = new ZBinaryWriter();
-            await WriteAsync(writer, frame);
-            return await writer.ToArrayAsync();
+            await WriteAsync(writer, frame, cancellationToken);
+            return await writer.ToArrayAsync(cancellationToken);
         }
 
-        public static async Task WriteAsync(ZBinaryWriter writer, Frame frame) {
-            await WriteHeaderAsync(writer, frame);
-            await WritePayloadAsync(writer, frame);
+        public static async Task WriteAsync(ZBinaryWriter writer, Frame frame, CancellationToken cancellationToken = default) {
+            await WriteHeaderAsync(writer, frame, cancellationToken);
+            await WritePayloadAsync(writer, frame, cancellationToken);
         }
 
-        public static async Task WriteHeaderAsync(ZBinaryWriter writer, Frame frame) {
-            int length = frame.Payload.Length;
-
+        public static async Task WriteHeaderAsync(ZBinaryWriter writer, Frame frame, CancellationToken cancellationToken = default) {
+            frame.TotalSize = 0;
+            
+            int length = (int)frame.Length;
+            
             byte first = (byte)(frame.IsFinal ? 0b1_0_0_0_0000 : 0b0_0_0_0_0000);
-
-            writer.Write((byte)(first + frame.OpCode));
-
             byte second = (byte)(frame.IsMasked ? 0b1_0000000 : 0b0_0000000);
 
-            if (length <= 125)
-                writer.Write((byte)(second | length));
+            await writer.WriteAsync((byte)(first + frame.OpCode), cancellationToken);
+            
+            frame.TotalSize += 1;
 
+            if (length <= 125) {
+                await writer.WriteAsync((byte)(second | length), cancellationToken);
+                frame.TotalSize += 1;
+            }
             else if (length <= ushort.MaxValue) {
-                writer.Write((byte)(second | 126));
-                writer.Write(((ushort)length).AsBigEndian());
+                await writer.WriteAsync((byte)(second | 126), cancellationToken);
+                await writer.WriteBigEndianAsync((ushort)length, cancellationToken);
+                frame.TotalSize += 3;
             }
             else {
-                writer.Write((byte)(second | 127));
-                writer.Write(((ulong)length).AsBigEndian());
+                await writer.WriteAsync((byte)(second | 127), cancellationToken);
+                await writer.WriteBigEndianAsync(length, cancellationToken);
+                frame.TotalSize += 9;
             }
         }
 
-        public static async Task WritePayloadAsync(ZBinaryWriter writer, Frame frame) {
-            int length = frame.Payload.Length;
+        public static async Task WritePayloadAsync(ZBinaryWriter writer, Frame frame, CancellationToken cancellationToken = default) {
             byte[] input = frame.Payload;
+            int length = (int)frame.Length;
 
             if (frame.IsMasked) {
                 byte[] mask = new byte[4];
-                Random.NextBytes(mask);
+                
+                RandomNumberGenerator.Fill(mask);
 
                 for (int i = 0; i < length; i++)
                     input[i] = (byte)(input[i] ^ mask[i % 4]);
 
-                await writer.WriteAsync(mask);
+                await writer.WriteAsync(mask, cancellationToken);
+                frame.TotalSize += 4;
             }
 
-            await writer.WriteAsync(input, 0, length);
+            await writer.WriteAsync(input, 0, length, cancellationToken);
+            frame.TotalSize += frame.Length;
         }
 
-        public static Task<Frame> ReadAsync(byte[] input) {
-            return ReadAsync(input, 0, input.Length);
+        public static Task<Frame> ReadAsync(byte[] input, CancellationToken cancellationToken = default) {
+            return ReadAsync(input, 0, input.Length, cancellationToken);
         }
 
-        public static Task<Frame> ReadAsync(byte[] input, int index, int count) {
+        public static async Task<Frame> ReadAsync(byte[] input, int index, int count, CancellationToken cancellationToken = default) {
             using var reader = new ZBinaryReader(input, index, count);
-            return ReadAsync(reader);
+            return await ReadAsync(reader, cancellationToken);
         }
 
-        public static async Task<Frame> ReadAsync(ZBinaryReader reader) {
-            return await ReadPayloadAsync(reader, await ReadHeaderAsync(reader));
+        public static async Task<Frame> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
+            var frame = await ReadHeaderAsync(reader);
+            if (frame.Incomplete) return frame;
+            return await ReadPayloadAsync(reader, frame, cancellationToken);
         }
 
-        public static async Task<Frame> ReadHeaderAsync(ZBinaryReader reader) {
+        public static async Task<Frame> ReadHeaderAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
             var frame = new Frame();
 
-            byte first = reader.ReadByte();
-            frame.IsFinal = first >= 128;
-
-            frame.OpCode = (OpCode)(first & 15);
-            if (frame.OpCode == OpCode.Close)
+            if (reader.CanSeek && reader.Remaining < 1L) {
+                frame.Incomplete = true;
                 return frame;
+            }
 
-            byte second = reader.ReadByte();
+            byte first = await reader.ReadByteAsync(cancellationToken);
+
+            frame.IsFinal = first >= 128;
+            frame.OpCode = (OpCode)(first & 15);
+            frame.TotalSize = 1;
+
+            if (reader.CanSeek && reader.Remaining < 1L) {
+                frame.Incomplete = true;
+                return frame;
+            }
+
+            byte second = await reader.ReadByteAsync(cancellationToken);
 
             frame.Length = second & 127;
             frame.IsMasked = second >= 128;
+            frame.TotalSize = 2;
 
             if (frame.Length == 126) {
-                if (reader.Remaining < 2) {
+                if (reader.CanSeek && reader.Remaining < 2) {
                     frame.Incomplete = true;
                     return frame;
                 }
-                frame.Length = reader.ReadUInt16().AsBigEndian();
+                frame.Length = await reader.ReadUInt16BigEndianAsync(cancellationToken);
+                frame.TotalSize += 2;
             }
             else if (frame.Length == 127) {
-                if (reader.Remaining < 8) {
+                if (reader.CanSeek && reader.Remaining < 8) {
                     frame.Incomplete = true;
                     return frame;
                 }
-                frame.Length = (long)reader.ReadUInt64().AsBigEndian();
+                ulong length = await reader.ReadUInt64BigEndianAsync(cancellationToken);
+
+                if (length > (long.MaxValue - 1))
+                    throw new InvalidDataException("Invalid frame payload length.");
+
+                frame.Length = (long)length;
+                frame.TotalSize += 8;
             }
 
             return frame;
         }
 
-        public static async Task<Frame> ReadPayloadAsync(ZBinaryReader reader, Frame frame) {
+        public static async Task<Frame> ReadHeaderAsync(byte[] firstTwoBytes, ZBinaryReader reader, CancellationToken cancellationToken = default) {
+            var frame = new Frame();
+            byte first = firstTwoBytes[0];
+
+            frame.IsFinal = first >= 128;
+            frame.OpCode = (OpCode)(first & 15);
+            frame.TotalSize = 1;
+
+            byte second = firstTwoBytes[1];
+
+            frame.Length = second & 127;
+            frame.IsMasked = second >= 128;
+            frame.TotalSize = 2;
+
+            if (frame.Length == 126) {
+                if (reader.CanSeek && reader.Remaining < 2) {
+                    frame.Incomplete = true;
+                    return frame;
+                }
+                frame.Length = await reader.ReadUInt16BigEndianAsync(cancellationToken);
+                frame.TotalSize += 2;
+            }
+            else if (frame.Length == 127) {
+                if (reader.CanSeek && reader.Remaining < 8) {
+                    frame.Incomplete = true;
+                    return frame;
+                }
+                ulong length = await reader.ReadUInt64BigEndianAsync(cancellationToken);
+
+                if (length > (long.MaxValue - 1))
+                    throw new InvalidDataException("Invalid frame payload length.");
+
+                frame.Length = (long)length;
+                frame.TotalSize += 8;
+            }
+
+            return frame;
+        }
+
+        public static async Task<Frame> ReadPayloadAsync(ZBinaryReader reader, Frame frame, CancellationToken cancellationToken = default) {
             if (frame.IsMasked) {
-                if (reader.Remaining < frame.Length + 4) {
+                if (reader.CanSeek && frame.Length > (reader.Remaining - 4L)) {
                     frame.Incomplete = true;
                     return frame;
                 }
 
-                byte[] mask = reader.ReadBytes(4);
-                byte[] payload = await reader.ReadBytesAsync(frame.Length);
+                byte[] mask = await reader.ReadBytesAsync(4, cancellationToken);
+                byte[] payload = await reader.ReadBytesAsync(frame.Length, cancellationToken);
 
                 for (int i = 0; i < payload.Length; i++)
                     payload[i] ^= mask[i % 4];
 
                 frame.Payload = payload;
+                frame.TotalSize += frame.Length + 4;
+                return frame;
             }
-            else {
-                if (reader.Remaining < frame.Length) {
-                    frame.Incomplete = true;
-                    return frame;
-                }
+            else if (reader.CanSeek && frame.Length > reader.Remaining) {
+                frame.Incomplete = true;
+                return frame;
+            }
 
-                frame.Payload = await reader.ReadBytesAsync(frame.Length);
-            }
+            frame.Payload = await reader.ReadBytesAsync(frame.Length, cancellationToken);
+            frame.TotalSize += frame.Length;
 
             return frame;
         }

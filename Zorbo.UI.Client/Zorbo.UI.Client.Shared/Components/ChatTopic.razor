@@ -1,0 +1,25 @@
+﻿@inject ZorboApp ZorboApp
+@implements IDisposable
+<span class="d-flex-row topic">
+    <FormatText class="format-cont w-100" Text="@Server.Topic" FormatLinks="false" />
+</span>
+@code {
+    [Parameter]
+    public ServerProfile Server { get; set; }
+
+    protected override void OnInitialized() {
+        Server.PropertyChanged += OnServerPropertyChanged;
+    }
+
+    private async void OnServerPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(Server.Topic):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        Server.PropertyChanged -= OnServerPropertyChanged;
+    }
+}

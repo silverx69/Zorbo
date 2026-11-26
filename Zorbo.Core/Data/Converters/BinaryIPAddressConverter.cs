@@ -5,25 +5,37 @@ namespace Zorbo.Data.Converters
     public class BinaryIPAddressConverter : BinaryConverter<IPAddress>
     {
         public override IPAddress Read(ZBinaryReader reader) {
-            return new IPAddress(reader.ReadBytes(reader.ReadByte()));
+            int length = reader.Read7BitEncodedInt();
+            if (length == 0) return null;
+
+            return new IPAddress(reader.ReadBytes(length));
         }
 
-        public override async Task<IPAddress> ReadAsync(ZBinaryReader reader) {
-            return new IPAddress(await reader.ReadBytesAsync(reader.ReadByte()));
+        public override async Task<IPAddress> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
+            int length = reader.Read7BitEncodedInt();
+            if (length == 0) return null;
+
+            return new IPAddress(await reader.ReadBytesAsync(length, cancellationToken));
         }
 
         public override void Write(ZBinaryWriter writer, IPAddress value) {
-            value ??= IPAddress.Any;
-            byte[] b = value.GetAddressBytes();
-            writer.Write((byte)b.Length);
-            writer.Write(b);
+            if (value is null)
+                writer.Write7BitEncodedInt(0);
+            else {
+                byte[] b = value.GetAddressBytes();
+                writer.Write7BitEncodedInt(b.Length);
+                writer.Write(b);
+            }
         }
 
-        public override async Task WriteAsync(ZBinaryWriter writer, IPAddress value) {
-            value ??= IPAddress.Any;
-            byte[] b = value.GetAddressBytes();
-            await writer.WriteAsync((byte)b.Length);
-            await writer.WriteAsync(b);
+        public override async Task WriteAsync(ZBinaryWriter writer, IPAddress value, CancellationToken cancellationToken = default) {
+            if (value is null)
+                writer.Write7BitEncodedInt(0);
+            else {
+                byte[] b = value.GetAddressBytes();
+                writer.Write7BitEncodedInt(b.Length);
+                await writer.WriteAsync(b, cancellationToken);
+            }
         }
     }
 }

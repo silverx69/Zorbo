@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using Zorbo.Chat;
 using Zorbo.Chat.Messages;
 using Zorbo.Chat.Server;
+using Zorbo.Collections;
 using Zorbo.Data;
 using Zorbo.Net;
 using Zorbo.Net.Messages;
@@ -21,7 +22,15 @@ namespace Zorbo
 
         public string StringValue { get; set; }
 
+        public NestedTestObject TestNullObject { get; set; }
+
+        public EmptyTestObject TestEmptyObject { get; set; } = new();
+
         public List<NestedTestObject> NestedValues { get; set; }
+    }
+
+    public class EmptyTestObject
+    {
     }
 
     public class NestedTestObject
@@ -43,6 +52,8 @@ namespace Zorbo
         static ChatServer server;
         static ZorboSocket listener;
 
+        static readonly ObservableList<ClientProfile> chatClientUsers = [];
+
         // create somewhat complex custom object
         static readonly TestObject OBJ1 = new() {
             GuidValue = Guid.NewGuid(),
@@ -53,6 +64,7 @@ namespace Zorbo
                     StringValue = "NestedTestString1",
                     ListValue = [11, 44, 902, 4232, 23232]
                 },
+                /*
                 new NestedTestObject() {
                     IntValue = 2,
                     StringValue = "NestedTestString2",
@@ -63,29 +75,33 @@ namespace Zorbo
                     StringValue = "NestedTestString3",
                     ListValue = [11, 44, 902, 4232, 23232]
                 }
+                */
             ]
         };
 
         static void Main(string[] args) => Run().Wait();
 
         static async Task Run() {
-
             await TestZorboSocketListener();
-            await TestZorboChatServer();
-            await TestZorboSocketUDP();
-
-
+            //await TestZorboChatServer();
+            //await TestZorboSocketUDP();
             Console.Read();
         }
 
-        static async Task<X509Certificate2> GenerateTestCert(string name) {
-            return Certificates.Generate(new CertGenerationOptions() {
-                Name = name,
-                //Address = await Network.GetPublicAddress(),
-                LocalAddresses = Network.GetLocalAddresses(),
-                PrivateFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "server.pfx"),
-                PublicFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "server.pub.cer")
-            });
+        static X509Certificate2 GenerateCertificate(string password) {
+            string appDir = AppDomain.CurrentDomain.BaseDirectory;
+            string privateKey = Path.Combine(appDir, "server.pfx");
+            if (!File.Exists(privateKey)) {
+                return Certificates.Generate(new CertGenerationOptions() {
+                    Name = "ZorboServer",
+                    //Address = Network.GetLocalAddresses(),
+                    LocalAddresses = Network.GetLocalAddresses(),
+                    Password = password,
+                    PrivateFile = privateKey,
+                    PublicFile = Path.Combine(appDir, "server.pub.cer")
+                });
+            }
+            return X509CertificateLoader.LoadPkcs12FromFile(privateKey, password);
         }
 
         static async Task TestZorboChatServer() {
@@ -93,82 +109,166 @@ namespace Zorbo
             await server.StartAsync();
 
             Console.WriteLine("Chat server is running.");
+
+            Console.WriteLine("Testing Http Requests...");
+            await TestZorboChatServerHttp();
+
             Console.WriteLine("Chat client connecting...");
 
-            var client = new ZorboSocket();
+            //var client = new ZorboSocket();
+            var client = new Chat.Client.ChatClient();
 
             client.Connected += ChatClient_Connected;
             client.Rejected += ChatClient_Rejected;
             client.Received += ChatClient_Received;
             client.Exception += ChatClient_Exception;
             client.Disconnected += ChatClient_Disconnected;
-
             client.CertificateCallback = Certificates.SelfSignedValidationCallback;
 
-            //client.IsSecureSocket = true;
-            //client.Connect(IPAddress.IPv6Loopback, server.LocalEndPoint.Port);
-
-            client.Connect(new Uri("tcps://[::1]:" + server.LocalEndPoint.Port));
+            client.Connect(IPAddress.IPv6Loopback, server.LocalEndPoint.Port);
         }
 
-        private static async Task ChatClient_Connected(ZorboSocket sender, ConnectEventArgs e) {
-            Console.WriteLine("Chat client connected.");
-
-            sender.Receive();
-            sender.Send(new ClientLogin() {
-                Guid = Guid.NewGuid(),
-                Username = "SilverX",
-                Age = 99,
-                Country = Country.Canada,
-                Region = "Awkward",
-                Status = "Thanks to denial, I'm immortal.",
-                Flags = ClientSupportFlags.ALL
-            });
-
-            sender.Send(new ClientPublic() { 
-                Message = "This is a test of the database history system."
-            });
-
-            var testHandler = new HttpClientHandler() {
+        static async Task TestZorboChatServerHttp() {
+            using var testHandler = new HttpClientHandler() {
                 ServerCertificateCustomValidationCallback = Certificates.SelfSignedValidationCallback
             };
-
-            var testClient = new HttpClient(testHandler);
-            var post = new StringContent("This is a POST request.");
+            //using var testClient = new HttpClient();
+            using var testClient = new HttpClient(testHandler);
             try {
-                var response = await testClient.PostAsync(new Uri("https://[::1]:" + server.LocalEndPoint.Port), post);
-                string content = await response.Content.ReadAsStringAsync();
+                using var response = await testClient.GetAsync(new Uri($"https://[::1]:{server.LocalEndPoint.Port}/ss.png"));
 
-                if (response.IsSuccessStatusCode)
-                    Console.WriteLine("Response: {0}", content);
+                if (response.IsSuccessStatusCode) {
+                    Console.WriteLine("GET Response: {0}", response.Content.Headers.ContentType);
+                    Console.WriteLine("    Response Length: {0}", response.Content.Headers.ContentLength);
+
+                    using var stream = await response.Content.ReadAsStreamAsync();
+                    Console.WriteLine("    Stream Length: {0}", stream.Length);
+                }
+                else
+                    Console.WriteLine("GET Error: {0}", response.StatusCode);
             }
             catch (Exception ex) {
                 Console.WriteLine(ex.Message);
             }
-            finally {
-                testClient.Dispose();
-            }
         }
 
-        private static Task ChatClient_Rejected(ZorboSocket sender, RejectedEventArgs e) {
+        #region " ChatClient Handlers "
+
+        private static Task ChatClient_Connected(Chat.Client.ChatClient sender, EventArgs e) {
+            Console.WriteLine("Chat client connected.");
+
+            sender.Send(new ClientProfile() {
+                Guid = Guid.NewGuid(),
+                Username = "ZorboUser",
+                Age = 99,
+                Country = Country.Canada,
+                Region = "Awkward",
+                Status = "I really like using Zorbo!",
+                Flags = SupportFlags.ALL
+            });
+
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Rejected(Chat.Client.ChatClient sender, RejectedEventArgs e) {
             Console.WriteLine("Chat client rejected.");
             return Task.CompletedTask;
         }
 
-        private static Task ChatClient_Received(ZorboSocket sender, MessageEventArgs e) {
-            Console.WriteLine("{0} {1}", (MessageId)e.Id, JsonSerializer.Serialize(e.Message));
+        private static Task ChatClient_Received(Chat.Client.ChatClient sender, ClientReceivedEventArgs e) {
+            switch (e.MessageId) {
+                case MessageId.SERVER_LOGIN_ACK:
+                    return ChatClient_Login(sender, e.MessageAs<ServerLoginAck>());
+                case MessageId.SERVER_PROFILE:
+                    return ChatClient_ServerInfo(e.MessageAs<ServerProfile>());
+                case MessageId.SERVER_USERLIST:
+                    return ChatClient_Userlist(e.MessageAs<ServerUserlist>());
+                case MessageId.SERVER_JOINED:
+                    return ChatClient_Joined(e.MessageAs<ServerJoined>());
+                case MessageId.SERVER_PARTED:
+                    return ChatClient_Parted(e.MessageAs<ServerParted>());
+                case MessageId.SERVER_PUBLIC:
+                    return ChatClient_Public(e.MessageAs<ServerPublic>());
+                case MessageId.SERVER_PRIVATE:
+                    return ChatClient_Private(e.MessageAs<ServerPrivate>());
+            }
             return Task.CompletedTask;
         }
 
-        private static Task ChatClient_Exception(ZorboSocket sender, ExceptionEventArgs e) {
+        private static Task ChatClient_Login(Chat.Client.ChatClient sender, ServerLoginAck e) {
+            chatClientUsers.Clear();
+            chatClientUsers.Add(new(e));
+
+            Console.WriteLine("Chat client logged in.");
+            Console.WriteLine("Chat client profile: {0}", JsonSerializer.Serialize(e));
+
+            sender.Send(new ClientPublic("Hello everyone!"));
+            sender.Send(new ClientPrivate(e.Guid, "Hello to myself!"));
+
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_ServerInfo(ServerProfile e) {
+            Console.WriteLine("Server: {0}", e.Name);
+            Console.WriteLine("Version: {0}", e.Version);
+            Console.WriteLine("Topic: {0}", e.Topic);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Userlist(ServerUserlist e) {
+            chatClientUsers.AddRange(e.Users);
+            Console.WriteLine("Chat client users: {0}", chatClientUsers.Count);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Joined(ServerJoined e) {
+            var user = chatClientUsers.Find(s => s.Guid.Equals(e.Guid));
+            if (user is not null)
+                user.CopyFrom(e);
+            else
+                chatClientUsers.Add(user = new(e));
+
+            Console.WriteLine("{0} joined the chat.", user.Username);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Parted(ServerParted e) {
+            var user = chatClientUsers.Find(s => s.Guid.Equals(e.Guid));
+            if (user is null) return Task.CompletedTask;
+
+            chatClientUsers.Remove(user);
+
+            Console.WriteLine("{0} has left the chat.", user.Username);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Public(ServerPublic e) {
+            var user = chatClientUsers.Find(s => s.Guid.Equals(e.Sender));
+            if (user is null) return Task.CompletedTask;
+
+            Console.WriteLine("{0}> {1}", user.Username, e.Message);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Private(ServerPrivate e) {
+            var user = chatClientUsers.Find(s => s.Guid.Equals(e.Sender));
+            if (user is null) return Task.CompletedTask;
+
+            Console.WriteLine("{0} (PM)> {1}", user.Username, e.Message);
+            return Task.CompletedTask;
+        }
+
+        private static Task ChatClient_Exception(Chat.Client.ChatClient sender, ExceptionEventArgs e) {
             Console.WriteLine("Chat client threw exception: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
-        private static async Task ChatClient_Disconnected(ZorboSocket sender, DisconnectEventArgs e) {
+        private static async Task ChatClient_Disconnected(Chat.Client.ChatClient sender, DisconnectEventArgs e) {
             Console.WriteLine("Chat client disconnected.");
             await sender.DisposeAsync();
         }
+
+        #endregion
 
         static async Task TestZorboSocketListener() {
             // start listener as ZorboSocket
@@ -176,11 +276,10 @@ namespace Zorbo
 
             // communicate using TLS
             listener.IsSecureSocket = true;
-            listener.Certificate = await GenerateTestCert("ZorboTest");
+            //listener.Certificate = GenerateCertificate();
 
             // communicate with websockets only
             //listener.IsWebSocket = true;
-
             listener.Accepted += Listener_Accepted;
             listener.Rejected += Listener_Rejected;
             listener.Exception += Listener_Exception;
@@ -188,8 +287,8 @@ namespace Zorbo
             listener.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
             listener.Listen();
 
-            TestTcpClientToZorboSocket();
-            TestWebSocketToZorboSocket();
+            //TestTcpClientToZorboSocket();
+            //TestWebSocketToZorboSocket();
             TestZorboSocketToZorboSocket();
         }
 
@@ -204,6 +303,7 @@ namespace Zorbo
             Stream stream = tcpClient.GetStream();
 
             if (listener.IsSecureSocket) {
+                //var sslStream = new SslStream(stream, false);
                 // accept self-signed certificates
                 var sslStream = new SslStream(stream, false, Certificates.SelfSignedValidationCallback);
 
@@ -222,6 +322,7 @@ namespace Zorbo
             var frame = new Frame() {
                 OpCode = OpCode.Binary,
                 IsMasked = true,
+                Length = writer.Length,
                 Payload = await writer.ToArrayAsync()
             };
 
@@ -245,10 +346,10 @@ namespace Zorbo
             reader.Position = 0;
 
             // read payload data
-            var message = await converter.ReadAsync(reader, MessageType.Binary);
+            var msg = await converter.ReadAsync(reader, MessageType.Binary);
 
             Console.WriteLine("TcpClient received message.");
-            Console.WriteLine(JsonSerializer.Serialize(message));
+            Console.WriteLine(JsonSerializer.Serialize(msg.Message));
 
             ArrayPool<byte>.Shared.Return(buffer);
 
@@ -281,59 +382,97 @@ namespace Zorbo
             // websockets already communicate in frames
             // read payload data
             using var messageReader = new ZBinaryReader(buffer, 0, result.Count);
-            var message = await converter.ReadAsync(messageReader, (MessageType)result.MessageType);
+            var msg = await converter.ReadAsync(messageReader, (MessageType)result.MessageType);
 
             // print
-            Console.WriteLine("WebSocket received message.\r\n{0}", JsonSerializer.Serialize(message));
+            Console.WriteLine("WebSocket received message.\r\n{0}", JsonSerializer.Serialize(msg.Message));
 
             ArrayPool<byte>.Shared.Return(buffer);
         }
 
         static async void TestZorboSocketToZorboSocket() {
+
             // start client as zorbosocket
             var client = new ZorboSocket();
+            
+            // start client as clientwebsocket (browser compatible)
+            //var client = new ZorboWebClient();
 
-            client.Connected += Client_Connected;
-            client.Rejected += Client_Rejected;
-            client.Received += Client_Received;
-            client.Exception += Client_Exception;
-            client.Disconnected += Client_Disconnected;
+            //client.Connected += Client_Connected;
+            //client.Rejected += Client_Rejected;
+            //client.Received += Client_Received;
+            //client.Exception += Client_Exception;
+            //client.Disconnected += Client_Disconnected;
 
             // accept self-signed certificates
-            client.CertificateCallback = Certificates.SelfSignedValidationCallback;
+            //client.CertificateCallback = Certificates.SelfSignedValidationCallback;
+            
+            int count = -1;
+            while (++count < 20) {
+                // connect as a websocket
+                await client.ConnectAsync(new Uri($"tcps://zorbo.xyz:{listener.LocalEndPoint.Port}"));
 
-            client.Connect(new Uri($"wss://[::1]:{listener.LocalEndPoint.Port}"));
+                Console.WriteLine("ZorboSocket connected.");
+
+                await client.SendAsync(OBJ1);
+
+                var response = await client.ReceiveAsync();
+
+                Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
+
+                await Task.Delay(1000);
+
+                await client.DisconnectAsync();
+                Console.WriteLine("ZorboSocket disconnected.");
+
+                await Task.Delay(1000);
+            }
+
+            await client.DisposeAsync();
         }
 
-        static Task Listener_Accepted(ZorboSocket sender, AcceptEventArgs e) {
+        #region " Listener Event Handlers "
+
+        static async Task Listener_Accepted(IZorboSocket sender, AcceptEventArgs e) {
             Console.WriteLine("Server accepted successfully.");
 
             var serverClient = e.Socket;
             serverClient.Received += Listener_Received;
             serverClient.Exception += Listener_Exception;
             serverClient.Disconnected += Listener_Disconnected;
-
             serverClient.Receive();
-            return Task.CompletedTask;
+
+            //await TestServerSendsHTTPRequest(serverClient);
         }
 
-        static Task Listener_Rejected(ZorboSocket sender, RejectedEventArgs e) {
+        // This is an error? and a peculiar capability, this tests what happens to the client when it occurs.
+        static async Task TestServerSendsHTTPRequest(IZorboSocket serverClient) {
+            await serverClient.SendAsync((Raw)HttpHelper.UpgradeWebSocketHeaderBytes(serverClient.RemoteUri, Guid.NewGuid()));
+
+            await serverClient.SendAsync((Raw)HttpHelper.AcceptWebSocketHeaderBytes(
+                Guid.NewGuid(), 
+                new("Access-Control-Allow-Origin", serverClient.RemoteUri.ToString()),
+                new("Access-Control-Allow-Credentials", "true"),
+                new("Access-Control-Allow-Headers", "content-type")));
+        }
+
+        static Task Listener_Rejected(IZorboSocket sender, RejectedEventArgs e) {
             Console.WriteLine("Server rejected connection. Reason: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
-        static Task Listener_Exception(ZorboSocket sender, ExceptionEventArgs e) {
+        static Task Listener_Exception(IZorboSocket sender, ExceptionEventArgs e) {
             Console.WriteLine("Server threw exception: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
         static int dc_count = 0;
-        static async Task Listener_Disconnected(ZorboSocket sender, DisconnectEventArgs e) {
+        static async Task Listener_Disconnected(IZorboSocket sender, DisconnectEventArgs e) {
             Console.WriteLine($"Server disconnect detected. ({++dc_count})");
             await sender.DisposeAsync();
         }
 
-        static Task Listener_Received(ZorboSocket sender, MessageEventArgs e) {
+        static Task Listener_Received(IZorboSocket sender, ReceivedEventArgs e) {
             // print
             Console.WriteLine("Server received message.\r\n{0}", JsonSerializer.Serialize(e.Message));
 
@@ -342,50 +481,60 @@ namespace Zorbo
             return Task.CompletedTask;
         }
 
-        static Task Client_Connected(ZorboSocket sender, ConnectEventArgs e) {
+        #endregion
+
+        #region " ZorboSocket Event Handlers "
+
+        static async Task Client_Connected(IZorboSocket sender, EventArgs e) {
             Console.WriteLine("ZorboSocket connected successfully.");
             // send from ZorboSocket to ZorboSocket
             sender.Receive();
-            sender.Send(OBJ1, MessageType.Text);
-            return Task.CompletedTask;
+            sender.Send(OBJ1);
+            //await TestClientReconnect(sender);
         }
 
-        static Task Client_Rejected(ZorboSocket sender, RejectedEventArgs e) {
+        static Task Client_Rejected(IZorboSocket sender, RejectedEventArgs e) {
             Console.WriteLine("ZorboSocket connection failed: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
-        static Task Client_Exception(ZorboSocket sender, ExceptionEventArgs e) {
+        static Task Client_Exception(IZorboSocket sender, ExceptionEventArgs e) {
             Console.WriteLine("ZorboSocket threw exception: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
-        static async Task Client_Disconnected(ZorboSocket sender, DisconnectEventArgs e) {
+        static async Task Client_Disconnected(IZorboSocket sender, DisconnectEventArgs e) {
             Console.WriteLine("ZorboSocket disconnected.");
             await sender.DisposeAsync();
         }
 
-        static async Task Client_Received(ZorboSocket sender, MessageEventArgs e) {
+        static async Task Client_Received(IZorboSocket sender, ReceivedEventArgs e) {
             // read echo from ZorboSocket
             // print
             Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(e.Message));
+            await TestClientReconnect(sender);
+        }
 
+        static async Task TestClientReconnect(IZorboSocket sender) {
             // Test: disconnect, wait 5 seconds and connect again
             // validates reuse and exposes exceptions caused during close/dispose
             //
             // remove disconnect event so the socket doesn't get disposed
+            await Task.Delay(5000);
+
             sender.Disconnected -= Client_Disconnected;
-            sender.Disconnect();
+            await sender.DisconnectAsync();
+            // resubscribe to disconnect event, in case we disconnect for some other reason
+            sender.Disconnected += Client_Disconnected;
 
             await Task.Delay(5000);
 
-            // resubscribe to disconnect event, in case we disconnect for some other reason
-            sender.Disconnected += Client_Disconnected;
-            sender.Connect(new IPEndPoint(IPAddress.IPv6Loopback, listener.LocalEndPoint.Port));
+            sender.Connect(new Uri($"wss://[::1]:{listener.LocalEndPoint.Port}"));
         }
 
-        static async Task TestZorboSocketUDP() {
+        #endregion
 
+        static async Task TestZorboSocketUDP() {
             var clientA = new ZorboSocket(SocketProtocol.Udp);
 
             clientA.Bind(new(IPAddress.IPv6Any, 0));
@@ -407,20 +556,16 @@ namespace Zorbo
             clientC.Exception += UdpClient_Exception;
             clientC.Receive();
 
-            var testPacket = new ServerPublic() { 
-                Id = 0,
-                Sender = "SilverX",
-                Message = "Testing standard ZorboSocket message conversion over UDP"
-            };
-
             var endpointA = new IPEndPoint(IPAddress.IPv6Loopback, clientA.LocalEndPoint.Port);
 
-            clientB.Send(testPacket, endpointA);
-            clientC.Send(testPacket, endpointA);
+            await clientB.SendAsync(OBJ1, endpointA);
+            await clientB.CloseAsync();
 
+            await clientC.SendAsync(OBJ1, endpointA);
+            await clientC.CloseAsync();
         }
 
-        static async Task UdpClient_Received(ZorboSocket sender, MessageEventArgs e) {
+        static async Task UdpClient_Received(IZorboSocket sender, ReceivedEventArgs e) {
             Console.WriteLine(
                 "UDP Message from {0}:\r\n{1}{2}", 
                 e.RemoteEndPoint,
@@ -428,7 +573,7 @@ namespace Zorbo
                 JsonSerializer.Serialize(e.Message));
         }
 
-        static async Task UdpClient_Exception(ZorboSocket sender, ExceptionEventArgs e) {
+        static async Task UdpClient_Exception(IZorboSocket sender, ExceptionEventArgs e) {
             Console.WriteLine("UDP Exception from {0}: {1}", e.RemoteEndPoint, e.Exception.Message);
         }
     }

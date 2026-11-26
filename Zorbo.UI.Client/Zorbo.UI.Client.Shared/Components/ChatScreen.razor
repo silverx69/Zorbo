@@ -1,0 +1,45 @@
+﻿@inject ZorboInterop ZorboInterop
+<div class="d-flex-col w-100 chatscreen" @ref="@ChatElement"></div>
+@code {
+    string prev_timestamp = string.Empty;
+
+    [Parameter]
+    public EventCallback OnReady { get; set; }
+
+    public ElementReference ChatElement { get; private set; }
+
+
+    protected override async Task OnInitializedAsync() {
+        await ZorboInterop.InitializeAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender) {
+        if (firstRender) {
+            await ZorboInterop.InitScreenAsync(ChatElement);
+            await OnReady.InvokeAsync(null);
+        }
+    }
+
+    public ValueTask Clear() {
+        prev_timestamp = string.Empty;
+        return ZorboInterop.ClearScreenAsync(ChatElement);
+    }
+
+    public ValueTask InsertTime(string color = "gray") {
+        string msg;
+        string ts = DateTime.Now.ToString("M/dd h:mm tt");
+
+        if (ts != prev_timestamp) {
+            prev_timestamp = ts;
+            msg = string.Format(" ~~~~~ {0} ~~~~~ ", ts);
+            return ZorboInterop.InsertTimeAsync(ChatElement, msg, color);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public async ValueTask PostProcessMessage(ZorboUser user, string message) {
+        await ZorboInterop.AddYouTubeAsync(ChatElement, user, message);
+        //check other types of links? -- spotify?
+    }
+}

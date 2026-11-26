@@ -8,10 +8,10 @@ namespace Zorbo.Data.Converters
         public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) {
             if (reader.TokenType == JsonTokenType.String) {
                 if (DateTime.TryParse(reader.GetString(), out DateTime time))
-                    return time;
+                    return time.ToLocalTime();
                 return default;
             }
-            return new DateTime(reader.GetInt64(), DateTimeKind.Utc);
+            return new DateTime(reader.GetInt64(), DateTimeKind.Utc).ToLocalTime();
         }
 
         public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) {

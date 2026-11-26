@@ -1,0 +1,32 @@
+﻿@implements IDisposable
+<div class="d-flex-row chatuser">
+    <div class="d-flex-col avatar">
+        <img src="_content/Zorbo.UI.Shared/img/zorbo-128.png" class="avatar-md rounded-circle">
+    </div>
+    <div class="d-flex-col info">
+        <FormatText Text="@User.Username" FormatLinks="false" BaseClass="name" />
+        <FormatText Text="@User.Status" BaseClass="status" />
+    </div>
+</div>
+@code {
+    [Parameter]
+    public ClientProfile User { get; set; }
+
+    protected override void OnInitialized() {
+        User.PropertyChanged += UserPropertyChanged;
+    }
+
+    private async void UserPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboUser.Username):
+            case nameof(ZorboUser.Status):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        User.PropertyChanged -= UserPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

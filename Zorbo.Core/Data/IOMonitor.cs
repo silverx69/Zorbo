@@ -40,8 +40,10 @@
         }
 
         static void Tick(object state) {
-            for (int i = 0; i < monitors.Count; i++)
-                monitors[i].UpdateSpeed();
+            lock (monitors) {
+                for (int i = 0; i < monitors.Count; i++)
+                    monitors[i].UpdateSpeed();
+            }
         }
 
         public IOMonitor(bool start = false) {
@@ -49,8 +51,10 @@
         }
 
         public void Start() {
-            monitors.Add(this);
-            running = true;
+            lock (monitors) {
+                monitors.Add(this);
+                running = true;
+            }
         }
 
         public virtual void Reset() {
@@ -68,8 +72,10 @@
         }
 
         public void Stop() {
-            monitors.Remove(this);
-            running = false;
+            lock (monitors) {
+                monitors.Remove(this);
+                running = false;
+            }
         }
 
         public void AddInput(long numbytes) {
@@ -102,11 +108,11 @@
                 lock(updateLock) {
                     speedIn = currentIn;
                     speedOut = currentOut;
+                    currentIn = 0;
+                    currentOut = 0;
                 }
                 OnPropertyChanged(nameof(SpeedIn));
                 OnPropertyChanged(nameof(SpeedOut));
-                currentIn = 0;
-                currentOut = 0;
             }
         }
     }

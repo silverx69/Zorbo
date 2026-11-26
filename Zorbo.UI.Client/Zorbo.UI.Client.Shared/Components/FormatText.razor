@@ -1,0 +1,148 @@
+﻿@using System.Text
+@using System.Text.RegularExpressions
+@inject ZorboApp ZorboApp
+<span class="format-cont" @attributes="AdditionalAttributes">
+@{
+    bool b = false,
+         i = false,
+         u = false;
+    string text = Text;
+    string text2 = string.Empty;
+    string fg = string.IsNullOrEmpty(ForegroundColor) ? "black" : ForegroundColor;
+    string bg = string.IsNullOrEmpty(BackgroundColor) ? "transparent" : BackgroundColor;
+
+    int lastMatch = 0;
+    Match match = ColorCodes.FormatExpression(FormatLinks).Match(text);
+
+    while (match.Success) {
+        text2 = text.Substring(lastMatch, match.Index - lastMatch);
+        lastMatch = match.Index + match.Length;
+        if (!string.IsNullOrEmpty(text2)) {
+            <span class="@GetClass(b, i, u, BaseClass)" style="@GetStyle(fg, bg)">@text2</span>
+        }
+        switch (match.Value.ToLower()) {
+            // colors
+            case "\u0003": {
+                    Match cm = ColorCodes.ColorExpression().Match(text, lastMatch);
+                    if (cm.Success) {
+                        fg = cm.Value;
+                        lastMatch += fg.Length;
+                        break;
+                    }
+                    if (text.Length >= lastMatch + 2) {
+                        if (int.TryParse(text.AsSpan(lastMatch, 2), out int c)) {
+                            fg = c.ToHtmlColor();
+                            lastMatch += 2;
+                        }
+                    }
+                    break;
+                }
+            case "\u0005": {
+                    Match cm = ColorCodes.ColorExpression().Match(text, lastMatch);
+                    if (cm.Success) {
+                        bg = cm.Value;
+                        lastMatch += bg.Length;
+                        break;
+                    }
+                    if (text.Length >= lastMatch + 2) {
+                        if (int.TryParse(text.AsSpan(lastMatch, 2), out int c)) {
+                            bg = c.ToHtmlColor();
+                            lastMatch += 2;
+                        }
+                    }
+                    break;
+                }
+            case "\u0006": b = !b; break;
+            case "\u0007": u = !u; break;
+            case "\u0009": i = !i; break;
+            // links
+            case "www.": {
+                var match2 = ColorCodes.LinkExpression().Match(text, lastMatch);
+                if (match2.Success) {
+                    lastMatch += match2.Value.Length;
+                    string href = string.Format("https://{0}{1}", match.Value, match2.Value);
+                    <a class="@GetClass(b, i, u, BaseClass)" href="@href" target="_blank">@href</a>
+                }
+                else {
+                    <span class="@GetClass(b, i, u, BaseClass)" style="@GetStyle(fg, bg)">@match.Value</span>
+                }
+                break;
+            }
+            case "ftp://":
+            case "ftps://":
+            case "http://":
+            case "https://": {
+                var match2 = ColorCodes.LinkExpression().Match(text, lastMatch);
+                if (match2.Success) {
+                    lastMatch += match2.Value.Length;
+                    string href = match.Value + match2.Value;
+                    <a class="@GetClass(b, i, u, BaseClass)" href="@href" target="_blank">@href</a>
+                }
+                else {
+                    <span class="@GetClass(b, i, u, BaseClass)" style="@GetStyle(fg, bg)">@match.Value</span>
+                }
+                break;
+            }
+            // emotes
+            default:
+                <span class="@GetClass(b, i, u, BaseClass + " emote")" style="@GetStyle(fg, bg)"><img src="@Emoticons.GetURI(match.Value)" alt="@match.Value" /></span>
+                break;
+        }
+        match = ColorCodes.FormatExpression(FormatLinks).Match(text, lastMatch);
+    }
+    text2 = text.Substring(lastMatch, text.Length - lastMatch);
+    if (!string.IsNullOrEmpty(text2)) {
+        <span class="@GetClass(b, i, u, BaseClass)" style="@GetStyle(fg, bg)">@text2</span>
+    }
+}
+</span>
+@code {
+    bool shouldRender = false;
+    string inputText = string.Empty;
+
+    [Parameter]
+    public string Text { get; set; }
+
+    [Parameter]
+    public bool FormatLinks { get; set; } = true;
+
+    [Parameter]
+    public string BaseClass { get; set; } = "text";
+
+    [Parameter]
+    public string ForegroundColor { get; set; }
+
+    [Parameter]
+    public string BackgroundColor { get; set; }
+
+    [Parameter(CaptureUnmatchedValues = true)]
+    public Dictionary<string, object> AdditionalAttributes { get; set; }
+
+    protected override void OnParametersSet() {
+        if (!string.IsNullOrEmpty(inputText) && !inputText.Equals(Text)) {
+            inputText = Text;
+            shouldRender = true;
+        }
+    }
+
+    public static string GetClass(bool b, bool i, bool u, string baseClass) {
+        var sb = new StringBuilder();
+        sb.Append(string.IsNullOrEmpty(baseClass) ? "text" : baseClass);
+        sb.Append(" ");
+        if (b) sb.Append("bold ");
+        if (i) sb.Append("italic ");
+        if (u) sb.Append("uline ");
+        sb.Remove(sb.Length - 1, 1);
+        return sb.ToString();
+    }
+
+    public static string GetStyle(string fg, string bg) {
+        return string.Format("color:{0};background-color:{1};", fg, bg);
+    }
+
+    protected override bool ShouldRender() {
+        bool tmp = shouldRender;
+        shouldRender = false;
+        return tmp;
+    }
+}

@@ -1,0 +1,50 @@
+﻿@inject ZorboApp ZorboApp
+@implements IDisposable
+<div class="d-flex-col-expand userlist@(IsActive ? "" : " hide")">
+    <div class="d-flex-row header">
+        <span class="btn-hide" @onclick="ToggleUserlist">
+            <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" fill="currentColor" class="bi bi-arrow-right" viewBox="0 0 16 16">
+                <path fill-rule="evenodd" d="M1 8a.5.5 0 0 1 .5-.5h11.793l-3.147-3.146a.5.5 0 0 1 .708-.708l4 4a.5.5 0 0 1 0 .708l-4 4a.5.5 0 0 1-.708-.708L13.293 8.5H1.5A.5.5 0 0 1 1 8" />
+            </svg>
+        </span>
+        <span class="d-flex-col txt-info">Users (@Chat.Users.Count)</span>
+    </div>
+    <div class="d-flex-row-expand inner-list">
+        <div class="d-flex-col w-100 users">
+            @if (Chat is not null) 
+                foreach (var user in Chat.Users) {
+                    <UserItem @key="user" User="@user" />
+                }
+        </div>
+    </div>
+</div>
+@code {
+    bool IsActive => ZorboApp.Settings.ShowUserlist;
+    
+    [Parameter]
+    public ZorboChat Chat { get; set; }
+
+    protected override void OnInitialized() {
+        Chat.PropertyChanged += OnChatPropertyChanged;
+        ZorboApp.Settings.PropertyChanged += OnChatPropertyChanged;
+    }
+
+    private void ToggleUserlist() {
+        ZorboApp.Settings.ShowUserlist = !ZorboApp.Settings.ShowUserlist;
+    }
+
+    private async void OnChatPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboChat.Users):
+            case nameof(ChatClientSettings.ShowUserlist):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        Chat.PropertyChanged -= OnChatPropertyChanged;
+        ZorboApp.Settings.PropertyChanged -= OnChatPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

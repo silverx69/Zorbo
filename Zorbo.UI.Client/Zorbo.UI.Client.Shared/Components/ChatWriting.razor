@@ -1,0 +1,46 @@
+﻿@implements IDisposable
+<div class="d-flex-row writing@(IsWriting ? "" : " hide")">
+    <img src="_content/Zorbo.UI.Shared/img/writing.png" alt="Writing" />
+    <span>@WritingText</span>
+</div>
+@code {
+    bool IsWriting { get; set; }
+    
+    string WritingText { get; set; }
+
+    [Parameter]
+    public ZorboChat Chat { get; set; }
+
+    protected override void OnInitialized() {
+        Chat.PropertyChanged += OnChatPropertyChanged;
+    }
+
+    private async void OnChatPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ZorboChat.UsersWriting):
+                await InvokeAsync(OnUsersWriting);
+                break;
+        }
+    }
+
+    private void OnUsersWriting() {
+        string[] users = Chat.UsersWriting.Select(s => s.Username).ToArray();
+        if (users.Length > 0) {
+            IsWriting = true;
+            WritingText = string.Format(
+                "{0} {1} typing...",
+                (users.Length <= 4) ? users.Join() : "Lots of people",
+                (users.Length > 1) ? "are" : "is");
+        }
+        else {
+            IsWriting = false;
+            WritingText = null;
+        }
+        StateHasChanged();
+    }
+
+    public void Dispose() {
+        Chat.PropertyChanged -= OnChatPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

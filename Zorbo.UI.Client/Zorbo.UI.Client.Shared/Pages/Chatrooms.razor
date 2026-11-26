@@ -1,0 +1,44 @@
+﻿@page "/chatrooms"
+@page "/chatrooms/{SafeHashlink}"
+@inject ZorboApp ZorboApp
+@inject NavigationManager Navigation
+@implements IDisposable
+<div class="d-flex-row chatmenu">
+    <nav class="navbar navbar-expand navbar-light">
+        <ul class="navbar-nav">
+            @foreach (var chat in ZorboApp.Chats) {
+                <ChatLink @key="chat" Chat="@chat"/>
+            }
+        </ul>
+    </nav>
+</div>
+@code {
+    [Parameter]
+    public string SafeHashlink { get; set; } = string.Empty;
+
+    protected override async Task OnInitializedAsync() {
+        ZorboApp.Chats.CollectionChanged += OnChatsPropertyChanged;
+        await ZorboApp.LoadAsync();
+    }
+
+    protected override void OnParametersSet() {
+        if (!string.IsNullOrEmpty(SafeHashlink))
+            ZorboApp.OpenChat(SafeHashlink);
+        else {
+            ZorboApp.OpenChat(new ServerDetails() {
+                Profile = new(),
+                HostName = "zorbo.xyz",
+                HostPort = 9999,
+            });
+        }
+    }
+
+    private async void OnChatsPropertyChanged(object sender, NotifyCollectionChangedEventArgs e) {
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose() {
+        ZorboApp.Chats.CollectionChanged -= OnChatsPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

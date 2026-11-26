@@ -5,15 +5,21 @@ namespace Zorbo.Collections
 {
     public class ObservableList<T> : Observable, IObservableList<T>
     {
+        readonly bool snapshot;
+
         readonly Lock m_lock = new();
         readonly List<T> m_list;
 
         public T this[int index] {
-            get { return m_list[index]; }
+            get { 
+                lock(SyncRoot) return m_list[index];
+            }
             set {
-                T item = m_list[index];
-                m_list[index] = value;
-                OnCollectionChanged(value, item, index);
+                lock (SyncRoot) {
+                    T item = m_list[index];
+                    m_list[index] = value;
+                    OnCollectionChanged(value, item, index);
+                }
             }
         }
 
@@ -21,11 +27,11 @@ namespace Zorbo.Collections
 
         public virtual bool IsReadOnly { get => false; }
 
+
         public Lock SyncRoot { get { return m_lock; } }
 
-#pragma warning disable CS9216 // A value of type 'System.Threading.Lock' converted to a different type will use likely unintended monitor-based locking in 'lock' statement.
-        object ICollection.SyncRoot { get { return m_lock; } }
-#pragma warning restore CS9216
+        object ICollection.SyncRoot { get { return this; } }
+
 
         bool IList.IsFixedSize { get => false; }
 
@@ -38,16 +44,19 @@ namespace Zorbo.Collections
         }
 
 
-        public ObservableList() {
+        public ObservableList(bool useSnapshotEnumerator = true) {
             m_list = [];
+            snapshot = useSnapshotEnumerator;
         }
 
-        public ObservableList(int capacity) {
+        public ObservableList(int capacity, bool useSnapshotEnumerator = true) {
             m_list = new List<T>(capacity);
+            snapshot = useSnapshotEnumerator;
         }
 
-        public ObservableList(IEnumerable<T> collection) {
+        public ObservableList(IEnumerable<T> collection, bool useSnapshotEnumerator = true) {
             m_list = [.. collection];
+            snapshot = useSnapshotEnumerator;
         }
 
 
@@ -75,14 +84,20 @@ namespace Zorbo.Collections
 
 
         int IList.Add(object value) {
-            if (value is T v)
-                Add(v);
-            return Count;
+            lock (SyncRoot) {
+                if (value is T item) {
+                    m_list.Add(item);
+                    OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+                }
+                return Count;
+            }
         }
 
         public virtual void Add(T item) {
-            lock (SyncRoot) m_list.Add(item);
-            OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+            lock (SyncRoot) {
+                m_list.Add(item);
+                OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+            }
         }
 
         public virtual bool AddIfUnique(T item) {
@@ -90,14 +105,16 @@ namespace Zorbo.Collections
                 if (m_list.Where(s => s.Equals(item)).Any())
                     return false;
                 m_list.Add(item);
+                OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
             }
-            OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
             return true;
         }
 
         public virtual void AddRange(IEnumerable<T> collection) {
-            lock (SyncRoot) m_list.AddRange(collection);
-            OnCollectionChanged(NotifyCollectionChangedAction.Add, collection);
+            lock (SyncRoot) {
+                m_list.AddRange(collection);
+                OnCollectionChanged(NotifyCollectionChangedAction.Add, collection);
+            }
         }
 
         void IList.Insert(int index, object value) {
@@ -105,13 +122,17 @@ namespace Zorbo.Collections
         }
 
         public virtual void Insert(int index, T item) {
-            lock (SyncRoot) m_list.Insert(index, item);
-            OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+            lock (SyncRoot) {
+                m_list.Insert(index, item);
+                OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+            }
         }
 
         public virtual void InsertRange(int index, IEnumerable<T> collection) {
-            lock (SyncRoot) m_list.InsertRange(index, collection);
-            OnCollectionChanged(NotifyCollectionChangedAction.Add, collection, index);
+            lock (SyncRoot) {
+                m_list.InsertRange(index, collection);
+                OnCollectionChanged(NotifyCollectionChangedAction.Add, collection, index);
+            }
         }
 
         void IList.Remove(object value) {
@@ -119,10 +140,13 @@ namespace Zorbo.Collections
         }
 
         public virtual bool Remove(T item) {
-            int i = IndexOf(item);
-            if (i > -1) {
-                RemoveAt(i);
-                return true;
+            lock (SyncRoot) {
+                int i = m_list.IndexOf(item);
+                if (i > -1) {
+                    m_list.RemoveAt(i);
+                    OnCollectionChanged(NotifyCollectionChangedAction.Remove, item, i);
+                    return true;
+                }
             }
             return false;
         }
@@ -147,8 +171,8 @@ namespace Zorbo.Collections
             lock (SyncRoot) {
                 item = m_list[index];
                 m_list.RemoveAt(index);
+                OnCollectionChanged(NotifyCollectionChangedAction.Remove, item, index);
             }
-            OnCollectionChanged(NotifyCollectionChangedAction.Remove, item, index);
         }
 
         public virtual void RemoveRange(int index, int count) {
@@ -156,8 +180,8 @@ namespace Zorbo.Collections
             lock (SyncRoot) {
                 CopyToNoLock(index, tmp, 0, count);
                 m_list.RemoveRange(index, count);
+                OnCollectionChanged(NotifyCollectionChangedAction.Remove, tmp, index);
             }
-            OnCollectionChanged(NotifyCollectionChangedAction.Remove, tmp, index);
         }
 
         public virtual int RemoveAll(Predicate<T> match) {
@@ -169,14 +193,18 @@ namespace Zorbo.Collections
                         m_list.RemoveAt(i);
                     }
                 }
+                OnCollectionChanged(NotifyCollectionChangedAction.Remove, tmp);
             }
-            OnCollectionChanged(NotifyCollectionChangedAction.Remove, tmp);
             return tmp.Count;
         }
 
         public virtual void Clear() {
-            lock (SyncRoot) m_list.Clear();
-            OnCollectionCleared();
+            lock (SyncRoot) {
+                if (m_list.Count > 0) {
+                    m_list.Clear();
+                    OnCollectionCleared();
+                }
+            }
         }
 
         public virtual T[] ToArray() {
@@ -209,11 +237,21 @@ namespace Zorbo.Collections
         }
 
         public virtual IEnumerator<T> GetEnumerator() {
-            return new SafeEnumerator<T>(m_list);
+            lock (SyncRoot) {
+                if (snapshot)
+                    return new SnapshotEnumerator<T>(m_list);
+                else
+                    return m_list.GetEnumerator();
+            }
         }
 
         IEnumerator IEnumerable.GetEnumerator() {
-            return new SafeEnumerator<T>(m_list);
+            lock (SyncRoot) {
+                if (snapshot)
+                    return new SnapshotEnumerator<T>(m_list);
+                else
+                    return m_list.GetEnumerator();
+            }
         }
 
         protected virtual void OnCollectionCleared() {

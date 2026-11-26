@@ -1,0 +1,29 @@
+﻿@implements IDisposable
+<li class="nav-item">
+    <NavLink href="@("chatrooms/" + Chat.Server.ToHashlink())"
+        class="btn btn-link" 
+        title="@Chat.Server.Profile.Name.StripColor()" Match="NavLinkMatch.All">
+        @Chat.Server.Profile.Name
+    </NavLink>
+</li>
+@code {
+    [Parameter]
+    public ZorboChat Chat { get; set; }
+
+    protected override void OnInitialized() {
+        Chat.Server.Profile.PropertyChanged += OnServerPropertyChanged;
+    }
+
+    private async void OnServerPropertyChanged(object sender, PropertyChangedEventArgs e) {
+        switch (e.PropertyName) {
+            case nameof(ServerProfile.Name):
+                await InvokeAsync(StateHasChanged);
+                break;
+        }
+    }
+
+    public void Dispose() {
+        Chat.Server.Profile.PropertyChanged -= OnServerPropertyChanged;
+        GC.SuppressFinalize(this);
+    }
+}

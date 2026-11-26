@@ -1,0 +1,23 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <NoDefaultLaunchSettingsFile>true</NoDefaultLaunchSettingsFile>
+    <StaticWebAssetProjectMode>Default</StaticWebAssetProjectMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Zorbo.Chat.Client\Zorbo.Chat.Client.csproj" />
+    <ProjectReference Include="..\..\Zorbo.Chat\Zorbo.Chat.csproj" />
+    <ProjectReference Include="..\..\Zorbo.Core\Zorbo.Core.csproj" />
+    <ProjectReference Include="..\..\Zorbo.UI.Shared\Zorbo.UI.Shared.csproj" />
+    <ProjectReference Include="..\Zorbo.UI.Client.Shared\Zorbo.UI.Client.Shared.csproj" />
+  </ItemGroup>
+
+</Project>

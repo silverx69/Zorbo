@@ -1,0 +1,24 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Zorbo Server</title>
+    <base href="/" />
+    <ResourcePreloader />
+    <link rel="stylesheet" href="_content/Zorbo.UI.Shared/css/bootstrap.min.css" />
+    <link rel="stylesheet" href="_content/Zorbo.UI.Shared/css/app.css" />
+    <link rel="stylesheet" href="Zorbo.UI.Server.Web.styles.css" />
+    <link rel="icon" type="image/png" href="_content/Zorbo.UI.Shared/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="512x512" href="_content/Zorbo.UI.Shared/img/zorbo-512.png" />
+    <link rel="apple-touch-icon" sizes="128x128" href="_content/Zorbo.UI.Shared/img/zorbo-128.png" />
+    <link rel="apple-touch-icon" sizes="64x64" href="_content/Zorbo.UI.Shared/img/zorbo-64.png" />
+    <ImportMap />
+    <HeadOutlet @rendermode="InteractiveServer" />
+</head>
+<body>
+    <Routes @rendermode="InteractiveServer" />
+    <ReconnectModal />
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+</body>
+</html>

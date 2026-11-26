@@ -8,6 +8,11 @@ namespace Zorbo
     {
     }
 
+    public interface IAsyncObservable : IObservable 
+    {
+        public event AsyncPropertyChangedEventHandler PropertyChangedAsync;
+    }
+
     public interface IObservableCollection : IObservable, ICollection, INotifyCollectionChanged
     {
     }
@@ -28,7 +33,6 @@ namespace Zorbo
 
     public interface IReadOnlyObservableCollection<T> : IReadOnlyCollection<T>, IObservableCollection
     {
-
     }
 
     public interface IReadOnlyObservableList<T> : IReadOnlyList<T>, IReadOnlyObservableCollection<T>
