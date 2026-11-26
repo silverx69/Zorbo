@@ -276,7 +276,7 @@ namespace Zorbo
 
             // communicate using TLS
             listener.IsSecureSocket = true;
-            //listener.Certificate = GenerateCertificate();
+            listener.Certificate = GenerateCertificate("password");
 
             // communicate with websockets only
             //listener.IsWebSocket = true;
@@ -405,12 +405,12 @@ namespace Zorbo
             //client.Disconnected += Client_Disconnected;
 
             // accept self-signed certificates
-            //client.CertificateCallback = Certificates.SelfSignedValidationCallback;
+            client.CertificateCallback = Certificates.SelfSignedValidationCallback;
             
             int count = -1;
             while (++count < 20) {
                 // connect as a websocket
-                await client.ConnectAsync(new Uri($"tcps://zorbo.xyz:{listener.LocalEndPoint.Port}"));
+                await client.ConnectAsync(new Uri($"tcps://[::1]:{listener.LocalEndPoint.Port}"));
 
                 Console.WriteLine("ZorboSocket connected.");
 
