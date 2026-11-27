@@ -288,7 +288,7 @@ namespace Zorbo.Data
             return BinaryPrimitives.ReadDoubleBigEndian(tmp.Span);
         }
 
-        static readonly byte[] SingleByte = new byte[1];
+        readonly byte[] SingleByte = new byte[1];
 
         protected virtual async ValueTask<int> ReadByteAsyncInternal(CancellationToken cancellationToken = default) {
             int ret = await BaseStream.ReadAsync(SingleByte, cancellationToken);

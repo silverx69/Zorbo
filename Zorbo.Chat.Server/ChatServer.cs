@@ -187,6 +187,8 @@ namespace Zorbo.Chat.Server
             OnPropertyChanged(nameof(LocalEndPoint));
 
             listener.Listen();
+            listener.BeginAccept();
+
             OnPropertyChanged(nameof(IsRunning));
         }
 

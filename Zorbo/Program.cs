@@ -286,7 +286,7 @@ namespace Zorbo
 
             listener.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
             listener.Listen();
-
+            listener.BeginAccept();
             //TestTcpClientToZorboSocket();
             //TestWebSocketToZorboSocket();
             TestZorboSocketToZorboSocket();

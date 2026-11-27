@@ -254,7 +254,6 @@ namespace Zorbo.Net
                 throw new InvalidOperationException("Socket is already listening.");
             isListening = true;
             socket.Listen(backlog);
-            BeginAccept();
         }
 
         public virtual void BeginAccept() {
@@ -813,7 +812,7 @@ namespace Zorbo.Net
                     while (total != 2);
 
                     if (handshake == Handshake.Initial) {
-                        if (!isClient && (upgradeRequired || !IsWebSocket)) {
+                        if (!isClient) {
                             switch (BinaryPrimitives.ReadUInt16LittleEndian(FirstTwoBytes)) {
                                 case 17735: // GE
                                 case 17736: // HE
@@ -824,15 +823,14 @@ namespace Zorbo.Net
                                     break;
                             }
                         }
+                        if (upgradeRequired) {
+                            // true if the listener is websocket only and a peer sends data before an upgrade
+                            Disconnect(CloseStatus.PolicyViolation);
+                            return null;
+                        }
                     }
 
                     // if we fall through from websocket upgrade, assume it's a TCP socket
-                    if (upgradeRequired) {
-                        // true if the listener is websocket only and a peer sends data before an upgrade
-                        Disconnect(CloseStatus.PolicyViolation);
-                        return null;
-                    }
-
                     handshake = Handshake.Finished;
 
                     return await FrameReader.ReadHeaderAsync(FirstTwoBytes, reader);
@@ -1043,7 +1041,6 @@ namespace Zorbo.Net
 
         // This is called from ConnectAsyncInternal()
         protected virtual async Task ReadWebSocketAcceptAsync() {
-            Debug.Assert(activeReadTask is null);
             using var reader = new ZBinaryReader(GetSocketStream(), true);
 
             var sb = ReadHttpHeaderAsync(reader);
