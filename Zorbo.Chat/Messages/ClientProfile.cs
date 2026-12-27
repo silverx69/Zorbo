@@ -28,7 +28,7 @@ namespace Zorbo.Chat.Messages
         [StringLength(128, MinimumLength = 2)]
         public string Username {
             get { return name; }
-            set { SetProperty(ref name, value.Trim()); }
+            set { SetProperty(ref name, value?.Trim()); }
         }
 
         public byte Age {
@@ -44,13 +44,13 @@ namespace Zorbo.Chat.Messages
         [StringLength(64)]
         public string Region {
             get { return region; }
-            set { SetProperty(ref region, value.Trim()); }
+            set { SetProperty(ref region, value?.Trim()); }
         }
 
         [StringLength(1024)]
         public string Status {
             get { return status; }
-            set { SetProperty(ref status, value.Trim()); }
+            set { SetProperty(ref status, value?.Trim()); }
         }
 
         public SupportFlags Flags {

@@ -17,7 +17,7 @@ namespace Zorbo.Chat.Messages
         [StringLength(128)]
         public string Name {
             get { return name; }
-            set { SetProperty(ref name, value); }
+            set { SetProperty(ref name, value?.Trim()); }
         }
 
         [StringLength(1024)]
@@ -29,7 +29,7 @@ namespace Zorbo.Chat.Messages
         [StringLength(32)]
         public string Version {
             get { return version; }
-            set { SetProperty(ref version, value); }
+            set { SetProperty(ref version, value?.Trim()); }
         }
 
         public Language Language {

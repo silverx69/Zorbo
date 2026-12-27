@@ -14,7 +14,8 @@ namespace Zorbo.Data
         static readonly BinaryConverter[] defaultConverters = [
                 new BinaryDateTimeConverter(),
                 new BinaryGuidConverter(),
-                new BinaryIPAddressConverter()
+                new BinaryIPAddressConverter(),
+                new BinarySecureStringConverter()
             ];
 
         static readonly Lock dictionaryLock = new();
@@ -442,16 +443,16 @@ namespace Zorbo.Data
 
         private static async Task SerializeArrayAsync(ZBinaryWriter writer, Array array, Type elementType, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
             if (array is null)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
 
             else if (elementType == ByteType) {
                 byte[] tmp = (byte[])array;
-                writer.Write7BitEncodedInt(tmp.Length);
+                await writer.Write7BitEncodedIntAsync(tmp.Length, cancellationToken);
                 await writer.WriteAsync(tmp, cancellationToken);
             }
             else {
                 int length = array.GetLength(0);
-                writer.Write7BitEncodedInt(length);
+                await writer.Write7BitEncodedIntAsync(length, cancellationToken);
                 for (int i = 0; i < length; i++) {
                     await SerializeAsync(writer, array.GetValue(i), elementType, depth, converters, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
@@ -471,9 +472,9 @@ namespace Zorbo.Data
 
         private static async Task SerializeMemoryAsync(ZBinaryWriter writer, Memory<byte> memory, CancellationToken cancellationToken) {
             if (memory.IsEmpty)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
             else {
-                writer.Write7BitEncodedInt(memory.Length);
+                await writer.Write7BitEncodedIntAsync(memory.Length, cancellationToken);
                 await writer.WriteAsync(memory, cancellationToken);
             }
         }
@@ -490,9 +491,9 @@ namespace Zorbo.Data
 
         private static async Task SerializeReadOnlyMemoryAsync(ZBinaryWriter writer, ReadOnlyMemory<byte> memory, CancellationToken cancellationToken) {
             if (memory.IsEmpty)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
             else {
-                writer.Write7BitEncodedInt(memory.Length);
+                await writer.Write7BitEncodedIntAsync(memory.Length, cancellationToken);
                 await writer.WriteAsync(memory, cancellationToken);
             }
         }
@@ -509,9 +510,9 @@ namespace Zorbo.Data
 
         private static async Task SerializeListAsync(ZBinaryWriter writer, IList list, Type elementType, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
             if (list is null)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
             else {
-                writer.Write7BitEncodedInt(list.Count);
+                await writer.Write7BitEncodedIntAsync(list.Count, cancellationToken);
                 foreach (var item in list) {
                     await SerializeAsync(writer, item, elementType, depth, converters, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
@@ -533,9 +534,9 @@ namespace Zorbo.Data
 
         private static async Task SerializeDictionaryAsync(ZBinaryWriter writer, IDictionary dict, Type[] elementTypes, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
             if (dict is null)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
             else {
-                writer.Write7BitEncodedInt(dict.Count);
+                await writer.Write7BitEncodedIntAsync(dict.Count, cancellationToken);
                 foreach (var key in dict.Keys) {
                     await SerializeAsync(writer, key, elementTypes[0], depth, converters, cancellationToken);
                     await SerializeAsync(writer, dict[key], elementTypes[1], depth, converters, cancellationToken);
@@ -576,12 +577,12 @@ namespace Zorbo.Data
                 await SerializePropertiesAsync(writer, obj, type, depth, converters, cancellationToken);
             else {
                 if (obj is null)
-                    writer.Write7BitEncodedInt(0);
+                    await writer.Write7BitEncodedIntAsync(0, cancellationToken);
                 else {
                     using var objWriter = new ZBinaryWriter();
                     await SerializePropertiesAsync(objWriter, obj, type, depth, converters, cancellationToken);
 
-                    writer.Write7BitEncodedInt((int)(objWriter.Length + 1L));
+                    await writer.Write7BitEncodedIntAsync((int)(objWriter.Length + 1L), cancellationToken);
 
                     objWriter.Position = 0;
                     await objWriter.BaseStream.CopyToAsync(writer.BaseStream, cancellationToken);
@@ -591,10 +592,9 @@ namespace Zorbo.Data
 
         private static async Task SerializePropertiesAsync(ZBinaryWriter writer, object obj, ReflectedType type, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
             foreach (var property in type.Properties) {
-                if (property.CanRead) {
+                if (property.CanRead)
                     await SerializeAsync(writer, property.GetValue(obj), property.PropertyType, depth, converters, cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
 
@@ -611,6 +611,10 @@ namespace Zorbo.Data
             foreach (var converter in defaultConverters)
                 if (converter.CanConvert(type))
                     return converter.ReadMethod.Invoke(converter, [reader]);
+
+            if (type.IsEnum) {
+                return Enum.ToObject(type, Deserialize(reader, Enum.GetUnderlyingType(type), depth, converters));
+            }
 
             switch (Type.GetTypeCode(type)) {
                 case TypeCode.Boolean:
@@ -681,6 +685,10 @@ namespace Zorbo.Data
                     return converter.ReadAsyncResult.GetValue(task);
                 }
 
+            if (type.IsEnum) {
+                return Enum.ToObject(type, await DeserializeAsync(reader, Enum.GetUnderlyingType(type), depth, converters, cancellationToken));
+            }
+
             switch (Type.GetTypeCode(type)) {
                 case TypeCode.Boolean:
                     return await reader.ReadBooleanAsync(cancellationToken);
@@ -749,7 +757,7 @@ namespace Zorbo.Data
         }
 
         private static async Task<Array> DeserializeArrayAsync(ZBinaryReader reader, Type elementType, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
-            int length = reader.Read7BitEncodedInt();
+            int length = await reader.Read7BitEncodedIntAsync(cancellationToken);
             if (elementType == ByteType) {
                 byte[] tmp = new byte[length];
                 await reader.ReadExactlyAsync(tmp, cancellationToken);
@@ -770,7 +778,7 @@ namespace Zorbo.Data
         }
 
         private static async Task<Memory<byte>> DeserializeMemoryAsync(ZBinaryReader reader, CancellationToken cancellationToken) {
-            Memory<byte> array = new byte[reader.Read7BitEncodedInt()];
+            Memory<byte> array = new byte[await reader.Read7BitEncodedIntAsync(cancellationToken)];
             await reader.ReadExactlyAsync(array, cancellationToken);
             return array;
         }
@@ -782,7 +790,7 @@ namespace Zorbo.Data
         }
 
         private static async Task<ReadOnlyMemory<byte>> DeserializeReadOnlyMemoryAsync(ZBinaryReader reader, CancellationToken cancellationToken) {
-            Memory<byte> array = new byte[reader.Read7BitEncodedInt()];
+            Memory<byte> array = new byte[await reader.Read7BitEncodedIntAsync(cancellationToken)];
             await reader.ReadExactlyAsync(array, cancellationToken);
             return array;
         }
@@ -803,7 +811,7 @@ namespace Zorbo.Data
         }
 
         private static async Task<IList> DeserializeListAsync(ZBinaryReader reader, Type listType, Type elementType, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
-            int length = reader.Read7BitEncodedInt();
+            int length = await reader.Read7BitEncodedIntAsync(cancellationToken);
 
             if (elementType == ByteType) {
                 byte[] tmp = new byte[length];
@@ -832,7 +840,7 @@ namespace Zorbo.Data
         }
 
         private static async Task<IDictionary> DeserializeDictionaryAsync(ZBinaryReader reader, Type dictType, Type[] elementTypes, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
-            int length = reader.Read7BitEncodedInt();
+            int length = await reader.Read7BitEncodedIntAsync(cancellationToken);
             var dict = (IDictionary)Activator.CreateInstance(dictType);
             for (int i = 0; i < length; i++) {
                 dict.Add(
@@ -861,8 +869,9 @@ namespace Zorbo.Data
 
         private static object DeserializeProperties(ZBinaryReader reader, object obj, ReflectedType type, int depth, BinaryConverter[] converters) {
             foreach (var property in type.Properties) {
-                if (property.CanWrite) {
-                    property.SetValue(obj, Deserialize(reader, property.PropertyType, depth, converters));
+                if (property.CanRead) {
+                    object value = Deserialize(reader, property.PropertyType, depth, converters);
+                    if (property.CanWrite) property.SetValue(obj, value);
                 }
             }
             return obj;
@@ -873,7 +882,7 @@ namespace Zorbo.Data
             if (depth == 1)
                 return await DeserializePropertiesAsync(reader, Activator.CreateInstance(type.Type), type, depth, converters, cancellationToken);
             else {
-                int length = reader.Read7BitEncodedInt();
+                int length = await reader.Read7BitEncodedIntAsync(cancellationToken);
 
                 if (length == 0) return null;
                 if (length == 1) return Activator.CreateInstance(type.Type);
@@ -885,8 +894,9 @@ namespace Zorbo.Data
 
         private static async Task<object> DeserializePropertiesAsync(ZBinaryReader reader, object obj, ReflectedType type, int depth, BinaryConverter[] converters, CancellationToken cancellationToken) {
             foreach (var property in type.Properties) {
-                if (property.CanWrite) {
-                    property.SetValue(obj, await DeserializeAsync(reader, property.PropertyType, depth, converters, cancellationToken));
+                if (property.CanRead) {
+                    object value = await DeserializeAsync(reader, property.PropertyType, depth, converters, cancellationToken);
+                    if (property.CanWrite) property.SetValue(obj, value);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
             }

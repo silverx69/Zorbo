@@ -1,6 +1,6 @@
 ﻿using System.Buffers;
 using System.Buffers.Binary;
-using System.Diagnostics;
+using System.Linq.Expressions;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -22,12 +22,13 @@ namespace Zorbo.Net
         MessageType incomingMsgType = MessageType.Binary;
 
         readonly bool isClient = true;
-        readonly bool upgradeRequired;
-        volatile bool continueMessage;
         volatile bool isListening;
         volatile bool isReading;
         volatile bool isWriting;
         volatile bool isClosing;
+        
+        readonly bool upgradeRequired;
+        volatile bool continueMessage;
 
         SslStream sslStream;
         NetworkStream netStream;
@@ -41,14 +42,16 @@ namespace Zorbo.Net
         Task activeWriteTask;
         Task activeAcceptTask;
 
+        readonly Lock acceptLock = new();
         readonly Lock openLock = new();
         readonly Lock readLock = new();
         readonly Lock writeLock = new();
         readonly Lock closeLock = new();
 
+        TaskCompletionSource disconnectTcs;
         CancellationTokenSource readTokenSource;
         CancellationTokenSource acceptTokenSource;
-
+        
         static readonly IPEndPoint EmptyEndPoint = 
             Socket.OSSupportsIPv6 ? new(IPAddress.IPv6Any, 0) : new(IPAddress.Any, 0);
 
@@ -105,7 +108,7 @@ namespace Zorbo.Net
         /// <summary>
         /// True to parse HTTP requests and raise the HttpRequest event, otherwise false. Default value is true.
         /// </summary>
-        public bool ProcessHTTPRequests { get; set; } = true;
+        public bool AllowHTTPRequests { get; set; } = true;
 
         /// <summary>
         /// True to propagate Ping/Pong messages through the Received event handler; otherwise false.
@@ -195,18 +198,25 @@ namespace Zorbo.Net
         protected ZorboSocket(ZorboSocket listener, Socket socket) {
             ArgumentNullException.ThrowIfNull(socket, nameof(socket));
             this.socket = socket;
+            this.sessionGuid = Guid.NewGuid();
             this.Monitor = new IOMonitor(true);
-            this.BufferSize = listener.BufferSize;
+            this.isClient = false;
+            this.writeQueue = [];
+            this.readTokenSource = new CancellationTokenSource();
+            this.disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            this.netStream = new NetworkStream(socket, false);
+            this.messageStream = new MemoryStream();
             this.Converter = listener.Converter;
             this.IsWebSocket = listener.IsWebSocket;
             this.upgradeRequired = listener.IsWebSocket;
             this.IsSecureSocket = listener.IsSecureSocket;
-            this.isClient = false;
-            this.writeQueue = [];
-            this.readTokenSource = new CancellationTokenSource();
-            this.netStream = new NetworkStream(socket, false);
-            this.messageStream = new MemoryStream();
-            this.sessionGuid = Guid.NewGuid();
+            this.BufferSize = listener.BufferSize;
+            this.FragmentSize = listener.FragmentSize;
+            this.MaxMessageSize = listener.MaxMessageSize;
+            this.AllowHTTPRequests = listener.AllowHTTPRequests;
+            this.ReceiveControlMessages = listener.ReceiveControlMessages;
+            this.MaxRequestHeaderSize = listener.MaxRequestHeaderSize;
+            this.MaxRequestContentSize = listener.MaxRequestContentSize;
         }
 
         protected virtual void CreateSocket() {
@@ -216,6 +226,7 @@ namespace Zorbo.Net
             writeQueue ??= [];
             acceptTokenSource ??= new CancellationTokenSource();
             readTokenSource ??= new CancellationTokenSource();
+            disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (Protocol == SocketProtocol.Udp)
                 socket ??= SocketExtensions.CreateUdp();
             else
@@ -239,7 +250,9 @@ namespace Zorbo.Net
         }
 
         protected virtual Stream GetSocketStream() {
-            return (sslStream is null) ? netStream : sslStream;
+            return (sslStream is not null) ? 
+                sslStream : 
+                netStream ?? throw new ObjectDisposedException(nameof(socket));
         }
 
         #region " Accept "
@@ -257,7 +270,11 @@ namespace Zorbo.Net
         }
 
         public virtual void BeginAccept() {
-            activeAcceptTask ??= AcceptLoop();
+            lock (acceptLock) {
+                if (activeAcceptTask != null)
+                    throw new InvalidOperationException("Accept loop has already been initiated.");
+                activeAcceptTask = AcceptLoop();
+            }
         }
 
         protected virtual async Task AcceptLoop() {
@@ -297,7 +314,15 @@ namespace Zorbo.Net
             while (isListening);
         }
 
-        public virtual async Task<ZorboSocket> AcceptAsync() {
+        public virtual Task<IZorboSocket> AcceptAsync() {
+            lock (acceptLock) {
+                if (activeAcceptTask != null)
+                    throw new InvalidOperationException("Accept loop has already been initiated.");
+                return AcceptAsyncInternal();
+            }
+        }
+
+        protected virtual async Task<IZorboSocket> AcceptAsyncInternal() {
             Socket accept = null;
             try {
                 accept = await socket.AcceptAsync(acceptTokenSource.Token);
@@ -466,6 +491,8 @@ namespace Zorbo.Net
                     await SendWebSocketUpgrade();
                     await ReadWebSocketAcceptAsync();
                 }
+
+                await OnConnected();
             }
             catch(OperationCanceledException) {
                 var ex = new TimeoutException();
@@ -480,7 +507,6 @@ namespace Zorbo.Net
                 if (@event) return;
                 throw;
             }
-            await OnConnected();
         }
 
         #endregion
@@ -548,7 +574,7 @@ namespace Zorbo.Net
                     return;
                 }
                 isWriting = true;
-                activeWriteTask = SendAsyncInternal(msg, endpoint, type, true);
+                activeWriteTask = SendAsyncInternal(msg, endpoint, type);
             }
         }
 
@@ -573,122 +599,119 @@ namespace Zorbo.Net
                     return activeWriteTask;
                 }
                 isWriting = true;
-                return activeWriteTask = SendAsyncInternal(msg, endpoint, type, false);
+                return activeWriteTask = SendAsyncInternal(msg, endpoint, type);
             }
         }
 
-        protected virtual async Task SendAsyncInternal(object msg, EndPoint endpoint, MessageType type, bool @event) {
+        protected virtual async Task SendAsyncInternal(object msg, EndPoint endpoint, MessageType type) {
             try {
                 do {
-                    await Write(msg, endpoint, type);
+                    await WriteAsync(msg, endpoint, type);
 
                     lock (writeLock) {
-                        if (writeQueue.TryDequeue(out var queued)) {
-                            msg = queued.Message;
-                            type = queued.Type;
-                            endpoint = queued.EndPoint;
+                        if (writeQueue is null || !writeQueue.TryDequeue(out var queued)) {
+                            isWriting = false;
+                            return;
                         }
-                        else isWriting = false;
+                        msg = queued.Message;
+                        type = queued.Type;
+                        endpoint = queued.EndPoint;
                     }
                 }
-                while (isWriting && IsConnected);
+                while (true);
             }
             catch (IOException) when (isClosing) { }
-            catch (Exception ex) {
-                await OnException(ex);
-                if (@event) return;
-                throw;
-            }
+            catch (Exception ex) { await OnException(ex); }
         }
 
-        protected virtual async Task Write(object msg, EndPoint endpoint, MessageType type) {
-            if (Protocol == SocketProtocol.Udp) {
-                using var writer = new ZBinaryWriter();
-                if (msg is Raw raw)
-                    await writer.WriteAsync(raw.Data.AsMemory(raw.Index, raw.Count));
-                else
-                    await Converter.WriteAsync(writer, msg, type);
+        protected virtual async Task WriteAsync(object msg, EndPoint endpoint, MessageType type) {
+            try {
+                if (Protocol == SocketProtocol.Udp) {
+                    using var writer = new ZBinaryWriter();
+                    if (msg is Raw raw)
+                        await writer.WriteAsync(raw.Data.AsMemory(raw.Index, raw.Count));
+                    else
+                        await Converter.WriteAsync(writer, msg, type);
 
-                await WriteDgram(writer, endpoint);
-            }
-            else if (msg is Raw raw) {
-                await GetSocketStream().WriteAsync(raw.Data.AsMemory(raw.Index, raw.Count));
-            }
-            else {
-                OpCode opCode;
-                using var writer = new ZBinaryWriter();
-
-                if (msg is Close close) {
-                    opCode = OpCode.Close;
-                    await writer.WriteBigEndianAsync((ushort)close.Status);
+                    await WriteDgramAsync(writer, endpoint);
                 }
-                else if (msg is Ping ping) {
-                    opCode = OpCode.Ping;
-                    await writer.WriteAsync(ping.Data);
-                }
-                else if (msg is Pong pong) {
-                    opCode = OpCode.Pong;
-                    await writer.WriteAsync(pong.Data);
+                else if (msg is Raw raw) {
+                    Memory<byte> memory = raw.Data.AsMemory(raw.Index, raw.Count);
+                    await GetSocketStream().WriteAsync(memory);
+                    Monitor.AddOutput(memory.Length);
                 }
                 else {
-                    opCode = (type == MessageType.Binary) ? OpCode.Binary : OpCode.Text;
-                    await Converter.WriteAsync(writer, msg, type);
+                    OpCode opCode;
+                    using var writer = new ZBinaryWriter();
+
+                    if (msg is Close close) {
+                        opCode = OpCode.Close;
+                        await writer.WriteBigEndianAsync((ushort)close.Status);
+                    }
+                    else if (msg is Ping ping) {
+                        opCode = OpCode.Ping;
+                        await writer.WriteAsync(ping.Data);
+                    }
+                    else if (msg is Pong pong) {
+                        opCode = OpCode.Pong;
+                        await writer.WriteAsync(pong.Data);
+                    }
+                    else {
+                        opCode = (type == MessageType.Binary) ? OpCode.Binary : OpCode.Text;
+                        await Converter.WriteAsync(writer, msg, type);
+                    }
+
+                    await WriteFrameAsync(writer, opCode);
                 }
-
-                await WriteFrame(writer, opCode);
             }
+            catch (IOException) when (isClosing) { }
+            catch (Exception ex) { await OnException(ex); }
         }
 
-        protected virtual async Task WriteDgram(ZBinaryWriter writer, EndPoint endpoint) {
+        protected virtual async Task WriteDgramAsync(ZBinaryWriter writer, EndPoint endpoint) {
             writer.Position = 0;
-            Monitor.AddOutput(await socket.SendToAsync(await writer.ToArrayAsync(), endpoint));
+            try {
+                Monitor.AddOutput(await socket.SendToAsync(await writer.ToArrayAsync(), endpoint));
+            }
+            catch (IOException) when (isClosing) { }
+            catch (Exception ex) { await OnException(ex); }
         }
 
-        protected virtual async Task WriteFrame(ZBinaryWriter writer, OpCode opCode) {
+        protected virtual async Task WriteFrameAsync(ZBinaryWriter writer, OpCode opCode) {
             var frame = new Frame() {
                 OpCode = opCode,
                 IsMasked = isClient,
                 Payload = ArrayPool<byte>.Shared.Rent(FragmentSize)
             };
             try {
-                var stream = GetSocketStream();
-                if (stream is null) return;
-
-                using var frameWriter = new ZBinaryWriter();
+                using var frameWriter = new ZBinaryWriter(GetSocketStream(), true);
 
                 writer.Position = 0;
                 while (writer.Remaining > FragmentSize) {
                     frame.Length = FragmentSize;
 
-                    await writer.BaseStream.ReadExactlyAsync(frame.Payload);
+                    await writer.BaseStream.ReadExactlyAsync(frame.Payload.AsMemory(0, FragmentSize));
 
                     frame.IsFinal = writer.Remaining == 0;
 
-                    frameWriter.Clear();
                     await FrameReader.WriteAsync(frameWriter, frame);
-
-                    frameWriter.Position = 0;
-                    await frameWriter.BaseStream.CopyToAsync(stream);
 
                     Monitor.AddOutput(frame.TotalSize);
                     frame.OpCode = OpCode.Continuation;
                 }
 
-                if (writer.Remaining > 0) {                    
-                    frame.Length = writer.Remaining;
+                frame.Length = writer.Remaining;
+                frame.IsFinal = true;
+
+                if (frame.Length > 0)
                     await writer.BaseStream.ReadExactlyAsync(frame.Payload.AsMemory(0, (int)frame.Length));
 
-                    frame.IsFinal = true;
+                await FrameReader.WriteAsync(frameWriter, frame);
 
-                    frameWriter.Clear();
-                    await FrameReader.WriteAsync(frameWriter, frame);
-
-                    frameWriter.Position = 0;
-                    await frameWriter.BaseStream.CopyToAsync(stream);
-
-                    Monitor.AddOutput(frame.TotalSize);
-                }
+                Monitor.AddOutput(frame.TotalSize);
             }
+            catch (IOException) when (isClosing) { }
+            catch (Exception ex) { await OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(frame.Payload); }
         }
 
@@ -696,32 +719,39 @@ namespace Zorbo.Net
 
         #region " Receive "
 
-        public virtual void Receive() {
+        public virtual void BeginReceive() {
             lock (readLock) {
                 if (isReading)
-                    throw new InvalidOperationException("Receive loop already initiated.");
+                    throw new InvalidOperationException("Receive loop has already been initiated.");
                 isReading = true;
                 activeReadTask = ReceiveLoop();
             }
         }
 
         protected virtual async Task ReceiveLoop() {
-            try {
-                do {
-                    if (await ReceiveAsyncInternal() == null)
-                        break;
-                }
-                while (isReading && IsConnected);
+            do {
+                if (await ReceiveAsyncInternal() == null)
+                    break;
             }
-            catch (Exception ex) { await OnException(ex); }
+            while (isReading);
         }
 
         public virtual Task<MessageResult> ReceiveAsync() {
             lock (readLock) {
                 if (isReading)
-                    throw new InvalidOperationException("Receive loop already initiated.");
-                //intentionally not assigning to activeReadTask here;
-                return ReceiveAsyncInternal();
+                    throw new InvalidOperationException("Receive loop has already been initiated.");
+
+                Task<MessageResult> newTask;
+
+                if (activeReadTask is null || activeReadTask.IsCompleted)
+                    newTask = ReceiveAsyncInternal();
+                else
+                    newTask = activeReadTask
+                        .ContinueWith((t) => ReceiveAsyncInternal(), TaskScheduler.Default)
+                        .Unwrap();
+
+                activeReadTask = newTask;
+                return newTask;
             }
         }
 
@@ -747,6 +777,7 @@ namespace Zorbo.Net
                     Monitor.AddInput(result.ReceivedBytes);
 
                     using var reader = new ZBinaryReader();
+
                     await reader.BaseStream.WriteAsync(buffer.AsMemory(0, result.ReceivedBytes));
 
                     reader.Position = 0;
@@ -757,9 +788,10 @@ namespace Zorbo.Net
 
                     return messageResult;
                 }
-                while (IsConnected);
+                while (true);
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex) { await OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
 
             return null;
@@ -767,77 +799,35 @@ namespace Zorbo.Net
 
         protected virtual async Task<MessageResult> ReadFromStreamAsync() {
             using var reader = new ZBinaryReader(GetSocketStream(), true);
-            do {
-                var result = await ReadMessageAsync(reader);
-                if (result is null) return null;
-
-                if (result.Message is Ping ping) {
-                    Send((Pong)ping.Data);
-                    if (!ReceiveControlMessages)
-                        continue;
-                }
-
-                if (result.Message is Pong && !ReceiveControlMessages)
-                    continue;
-
-                await OnMessageReceived(result, RemoteEndPoint);
-
-                return result;
-            }
-            while (IsConnected);
-
-            return null;
-        }
-
-        readonly byte[] FirstTwoBytes = new byte[2];
-
-        protected virtual async Task<Frame> ReadFrameHeaderAsync(ZBinaryReader reader) {
             try {
                 do {
-                    // this is generally where the socket will be sitting when no work is being done
-                    // ReadExactlyAsync sometimes throws EndOfStreamException when closing the socket
-                    // await reader.ReadExactlyAsync(FirstTwoBytes, readTokenSource.Token);
+                    var result = await ReadMessageAsync(reader);
+                    if (result is null)
+                        return null;
 
-                    // the read method below will always throw the OperationCanceledException,
-                    // but it can sometimes read 1 byte so we'll guard against that with a simple loop
-                    int total = 0;
-                    do {
-                        int count = await reader.ReadAsync(FirstTwoBytes, total, 2 - total, readTokenSource.Token);
-                        if (count == 0) {
-                            Disconnect(CloseStatus.EndpointUnavailable);
+                    if (result.Message is ControlMessage) {
+
+                        if (result.Message is Close close) {
+                            disconnectTcs.TrySetResult();
+                            DisconnectRequest(close.Status);
                             return null;
                         }
-                        total += count;
-                    }
-                    while (total != 2);
 
-                    if (handshake == Handshake.Initial) {
-                        if (!isClient) {
-                            switch (BinaryPrimitives.ReadUInt16LittleEndian(FirstTwoBytes)) {
-                                case 17735: // GE
-                                case 17736: // HE
-                                case 20304: // PO
-                                    await ReadHttpRequestAsync(FirstTwoBytes, reader);
-                                    continue;
-                                default:
-                                    break;
-                            }
-                        }
-                        if (upgradeRequired) {
-                            // true if the listener is websocket only and a peer sends data before an upgrade
-                            Disconnect(CloseStatus.PolicyViolation);
-                            return null;
-                        }
+                        if (result.Message is Ping ping)
+                            Send((Pong)ping.Data);
+
+                        if (!ReceiveControlMessages) 
+                            continue;
                     }
 
-                    // if we fall through from websocket upgrade, assume it's a TCP socket
-                    handshake = Handshake.Finished;
+                    await OnMessageReceived(result, RemoteEndPoint);
 
-                    return await FrameReader.ReadHeaderAsync(FirstTwoBytes, reader);
+                    return result;
                 }
-                while (IsConnected);
+                while (true);
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex) { await OnException(ex); }
             return null;
         }
 
@@ -845,11 +835,11 @@ namespace Zorbo.Net
             try {
                 do {
                     var frame = await ReadFrameHeaderAsync(reader);
-                    if (frame is null) 
+                    if (frame is null)
                         return null;
 
                     // isClient is false when the listener created the socket
-                    // so if !isClient then read data should be masked
+                    // so if !isClient then incoming data should be masked
                     if (!isClient && !frame.IsMasked) {
                         Disconnect(CloseStatus.ProtocolError);
                         return null;
@@ -878,6 +868,8 @@ namespace Zorbo.Net
                                 await FrameReader.ReadPayloadAsync(reader, frame, readTokenSource.Token);
                                 await messageStream.WriteAsync(frame.Payload);
 
+                                Monitor.AddInput(frame.TotalSize);
+
                                 if (frame.IsFinal) {
                                     continueMessage = false;
                                     messageStream.Position = 0;
@@ -902,6 +894,8 @@ namespace Zorbo.Net
                                 await FrameReader.ReadPayloadAsync(reader, frame, readTokenSource.Token);
                                 await messageStream.WriteAsync(frame.Payload);
 
+                                Monitor.AddInput(frame.TotalSize);
+
                                 if (frame.IsFinal) {
                                     continueMessage = false;
                                     messageStream.Position = 0;
@@ -920,7 +914,10 @@ namespace Zorbo.Net
                                 Disconnect(CloseStatus.MessageTooBig);
                                 return null;
                             }
+
                             await FrameReader.ReadPayloadAsync(reader, frame, readTokenSource.Token);
+                            Monitor.AddInput(frame.TotalSize);
+
                             return new((Ping)frame.Payload);
                         }
                         case OpCode.Pong: {
@@ -928,132 +925,196 @@ namespace Zorbo.Net
                                 Disconnect(CloseStatus.MessageTooBig);
                                 return null;
                             }
+
                             await FrameReader.ReadPayloadAsync(reader, frame, readTokenSource.Token);
+                            Monitor.AddInput(frame.TotalSize);
+
                             return new((Pong)frame.Payload);
                         }
                         case OpCode.Close: {
+                            var status = CloseStatus.NormalClosure;
+
                             if (frame.Length > 127) {
-                                Disconnect(CloseStatus.MessageTooBig);
-                                return null;
+                                status = CloseStatus.MessageTooBig;
+                                return new(new Close(status));
                             }
+
                             await FrameReader.ReadPayloadAsync(reader, frame, readTokenSource.Token);
+                            Monitor.AddInput(frame.TotalSize);
+
                             if (frame.Length >= 2) {
                                 using var messageReader = new ZBinaryReader(frame.Payload);
-                                Disconnect((CloseStatus)await messageReader.ReadUInt16BigEndianAsync());
+                                status = (CloseStatus)await messageReader.ReadUInt16BigEndianAsync();
                             }
-                            else Disconnect();
-                            return null;
+
+                            return new(new Close(status));
                         }
                         default://don't handle any other opcodes
                             Disconnect(CloseStatus.InvalidMessageType);
                             return null;
                     }
                 }
-                while (IsConnected);
+                while (true);
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex) { await OnException(ex); }
+            return null;
+        }
+
+        protected virtual async Task<Frame> ReadFrameHeaderAsync(ZBinaryReader reader) {
+            try {
+                do {
+                    int length = 0;
+                    byte[] firstTwoBytes = [0, 0];
+
+                    do {
+                        int count = await reader.ReadAsync(firstTwoBytes, length, 2 - length, readTokenSource.Token);
+                        if (count == 0) {
+                            Disconnect(CloseStatus.EndpointUnavailable);
+                            return null;
+                        }
+                        length += count;
+                        Monitor.AddInput(count);
+                    }
+                    while (length != 2);
+
+                    if (handshake == Handshake.Initial) {
+                        if (!isClient) {
+                            switch (BinaryPrimitives.ReadUInt16LittleEndian(firstTwoBytes)) {
+                                case 17735: // GE
+                                case 17736: // HE
+                                case 20304: // PO
+                                    await ReadHttpRequestAsync(firstTwoBytes, reader);
+                                    continue;
+                                default:
+                                    break;
+                            }
+                        }
+                        if (upgradeRequired) {
+                            // true if the listener is websocket only and a peer sends data before an upgrade
+                            Disconnect(CloseStatus.PolicyViolation);
+                            return null;
+                        }
+                    }
+
+                    // if we fall through from http request, assume it's a TCP socket
+                    handshake = Handshake.Finished;
+
+                    return await FrameReader.ReadHeaderAsync(firstTwoBytes, reader);
+                }
+                while (true);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { await OnException(ex); }
             return null;
         }
 
         protected virtual async Task ReadHttpRequestAsync(byte[] firstTwoBytes, ZBinaryReader reader) {
-            try {
-                var sb = ReadHttpHeaderAsync(firstTwoBytes, reader);
-                if (sb is null) return;
+            var sb = await ReadHttpHeaderAsync(firstTwoBytes, reader);
+            if (sb is null) return;
 
-                var request = HttpHelper.ParseRequestHeaders(sb.ToString());
+            var request = HttpHelper.ParseRequestHeaders(sb.ToString());
 
-                if (request.Headers.TryGetValue("CONNECTION", out _) &&
-                    request.Headers.TryGetValue("UPGRADE", out _) &&
-                    request.Headers.TryGetValue("SEC-WEBSOCKET-KEY", out string key)) {
+            if (request.Method == "GET" &&
+                request.Protocol.StartsWith("HTTP") &&
+                request.Headers.TryGetValue("UPGRADE", out string upgrade) &&
+                request.Headers.TryGetValue("CONNECTION", out string connection) &&
+                upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase) &&
+                connection.Equals("upgrade", StringComparison.OrdinalIgnoreCase)) {
 
-                    await ReadWebSocketUpgradeAsync(reader, request, key);
-                    return;
-                }
+                await ReadWebSocketUpgradeAsync(reader, request);
+                return;
+            }
 
-                if (!ProcessHTTPRequests) {
-                    Disconnect(CloseStatus.InvalidPayloadData);
-                    return;
-                }
+            if (!AllowHTTPRequests) {
+                await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.Forbidden));
+                throw new ZorboSocketException(CloseStatus.InvalidPayloadData, "HTTP requests are not supported on this socket.");
+            }
 
-                using var content = new ZBinaryReader();
-
+            using var content = new ZBinaryReader();
+            if (request.Method == "POST") {
                 if (request.Headers.TryGetValue("CONTENT-LENGTH", out string len)) {
 
-                    if (int.TryParse(len, out int length)) {
-
-                        if (length > MaxRequestContentSize) {
-                            Disconnect(CloseStatus.MessageTooBig);
-                            return;
-                        }
-
-                        byte[] buffer = await reader.ReadBytesAsync(length, readTokenSource.Token);
-                        await content.BaseStream.WriteAsync(buffer);
+                    if (!int.TryParse(len, out int length)) {
+                        await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.BadRequest));
+                        throw new ZorboSocketException(CloseStatus.InvalidPayloadData, "Invalid Content-length header.");
                     }
-                    else {
-                        Disconnect(CloseStatus.InvalidPayloadData);
-                        return;
+
+                    if (length > MaxRequestContentSize) {
+                        await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.BadRequest));
+                        throw new ZorboSocketException(CloseStatus.MessageTooBig, "Request Content-length exceeds MaxRequestContentSize.");
                     }
+
+                    byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
+                    try {
+                        Memory<byte> memory = buffer.AsMemory(0, length);
+
+                        await reader.ReadExactlyAsync(memory, readTokenSource.Token);
+                        await content.BaseStream.WriteAsync(memory);
+
+                        Monitor.AddInput(length);
+                    }
+                    finally { ArrayPool<byte>.Shared.Return(buffer); }
                 }
-
-                await OnHttpRequestReceived(content, request);
             }
-            catch (OperationCanceledException) { }
+            await OnHttpRequestReceived(content, request);
         }
 
-        protected virtual async Task ReadWebSocketUpgradeAsync(ZBinaryReader reader, RequestMetadata request, string key) {
-            if (string.IsNullOrEmpty(key)) {
-                Disconnect(CloseStatus.ProtocolError);
-                return;
+        protected virtual async Task ReadWebSocketUpgradeAsync(ZBinaryReader reader, RequestMetadata request) {
+
+            if (!request.Headers.TryGetValue("SEC-WEBSOCKET-KEY", out string key) ||
+                !request.Headers.TryGetValue("SEC-WEBSOCKET-VERSION", out string version) || version != "13") {
+                await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.Unauthorized));
+                throw new ZorboSocketException(CloseStatus.ProtocolError, "Invalid WebSocket upgrade request.");
             }
 
             try {
                 sessionGuid = new Guid(Convert.FromBase64String(key));
             }
-            catch {
-                sessionGuid = Guid.Empty;
-                Disconnect(CloseStatus.ProtocolError);
-                return;
-            }
+            catch { sessionGuid = Guid.Empty; }
 
             if (sessionGuid == Guid.Empty) {
-                Disconnect(CloseStatus.ProtocolError);
-                return;
+                await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.BadRequest));
+                throw new ZorboSocketException(CloseStatus.InvalidPayloadData, "Invalid WebSocket upgrade request.");
             }
 
-            KeyValuePair<string, string>[] my_headers;
+            IsWebSocket = true;
+            handshake = Handshake.Finished;
+
+            KeyValuePair<string, string>[] extra_headers;
 
             if (!request.Headers.TryGetValue("ORIGIN", out string origin))
-                my_headers = [];
+                extra_headers = [];
             else {
-                my_headers = [
+                extra_headers = [
                     new("Access-Control-Allow-Origin", origin),
                     new("Access-Control-Allow-Credentials", "true"),
                     new("Access-Control-Allow-Headers", "content-type")
                 ];
             }
 
-            IsWebSocket = true;
-            handshake = Handshake.Finished;
-
             UpdateUri();
-            await SendWebSocketAccept(my_headers);
+            await SendWebSocketAccept(extra_headers);
         }
 
         // This is called from ConnectAsyncInternal()
         protected virtual async Task ReadWebSocketAcceptAsync() {
             using var reader = new ZBinaryReader(GetSocketStream(), true);
 
-            var sb = ReadHttpHeaderAsync(reader);
+            var sb = await ReadHttpHeaderAsync(reader);
             if (sb is null) return;
 
-            if (IsValidWebSocketAccept(sb))
-                handshake = Handshake.Finished;
-            else 
-                Disconnect(CloseStatus.ProtocolError);
+            string headers = sb.ToString();
+            Monitor.AddInput(reader.Encoding.GetByteCount(headers));
+
+            if (!IsValidWebSocketAccept(headers))
+                throw new ZorboSocketException(CloseStatus.ProtocolError, "Invalid WebSocket upgrade response.");
+
+            handshake = Handshake.Finished;
         }
 
-        protected virtual bool IsValidWebSocketAccept(StringBuilder sb) {
-            var response = HttpHelper.ParseResponseHeaders(sb.ToString());
+        protected virtual bool IsValidWebSocketAccept(string headers) {
+            var response = HttpHelper.ParseResponseHeaders(headers);
             if (response.Protocol.StartsWith("HTTP") &&
                 response.Code == HttpStatusCode.SwitchingProtocols &&
                 response.Headers.TryGetValue("UPGRADE", out string upgrade) &&
@@ -1066,39 +1127,27 @@ namespace Zorbo.Net
             return false;
         }
 
-        protected virtual StringBuilder ReadHttpHeaderAsync(ZBinaryReader reader) {
-            try {
-                var sb = new StringBuilder();
-                while (IsConnected) {
-                    sb.Append(reader.ReadChar());
-                    if (sb.Length > MaxRequestHeaderSize) {
-                        Disconnect(CloseStatus.MessageTooBig);
-                        return null;
-                    }
-                    else if (sb.EndsWith("\r\n\r\n"))
-                        return sb;
-                }
-            }
-            catch (OperationCanceledException) { }
-            return null;
+        protected virtual Task<StringBuilder> ReadHttpHeaderAsync(ZBinaryReader reader) {
+            var sb = new StringBuilder();
+            return ReadHttpHeaderAsync(sb, reader);
         }
 
-        protected virtual StringBuilder ReadHttpHeaderAsync(byte[] firstTwoBytes, ZBinaryReader reader) {
-            try {
-                var sb = new StringBuilder();
-                sb.Append(reader.Encoding.GetString(firstTwoBytes));
-                while (IsConnected) {
-                    sb.Append(reader.ReadChar());
-                    if (sb.Length > MaxRequestHeaderSize) {
-                        Disconnect(CloseStatus.MessageTooBig);
-                        return null;
-                    }
-                    else if (sb.EndsWith("\r\n\r\n"))
-                        return sb;
-                }
+        protected virtual Task<StringBuilder> ReadHttpHeaderAsync(byte[] firstTwoBytes, ZBinaryReader reader) {
+            var sb = new StringBuilder();
+            sb.Append(reader.Encoding.GetString(firstTwoBytes));
+            return ReadHttpHeaderAsync(sb, reader);
+        }
+
+        protected virtual async Task<StringBuilder> ReadHttpHeaderAsync(StringBuilder sb, ZBinaryReader reader) {
+            while (true) {
+                sb.Append(await reader.ReadCharAsync(readTokenSource.Token));
+
+                if (sb.Length > MaxRequestHeaderSize)
+                    throw new ZorboSocketException(CloseStatus.MessageTooBig, "Request header exceeds MaxRequestHeaderSize.");
+
+                if (sb.EndsWith("\r\n\r\n"))
+                    return sb;
             }
-            catch (OperationCanceledException) { }
-            return null;
         }
 
         #endregion
@@ -1110,7 +1159,7 @@ namespace Zorbo.Net
         }
 
         // Client-side rejected (Connect failed)
-        protected virtual async Task OnRejected(Exception ex) {
+        protected virtual async Task OnRejected(Exception ex) { 
             await (Rejected?.Invoke(this, new(this, ex)) ?? Task.CompletedTask);
         }
 
@@ -1137,12 +1186,13 @@ namespace Zorbo.Net
             await (HttpRequest?.Invoke(this, new(request, content)) ?? Task.CompletedTask);
         }
 
-        protected virtual Task OnException(Exception ex, CloseStatus closeStatus) {
-            return OnException(ex, true, closeStatus);
-        }
-
-        protected virtual async Task OnException(Exception ex, bool close = true, CloseStatus closeStatus = CloseStatus.InternalServerError) {
-            if (close && !isClosing) Disconnect(closeStatus);
+        protected virtual async Task OnException(Exception ex, bool close = true) {
+            if (close && !isClosing) {
+                if (ex is ZorboSocketException zex)
+                    Disconnect(zex.CloseStatus);
+                else 
+                    Disconnect(CloseStatus.InternalServerError);
+            }
             await (Exception?.Invoke(this, new(ex)) ?? Task.CompletedTask);
         }
 
@@ -1160,7 +1210,12 @@ namespace Zorbo.Net
 
         public virtual void Disconnect(CloseStatus status) {
             lock (closeLock)
-                activeCloseTask ??= DisconnectAsyncInternal(status);
+                activeCloseTask ??= DisconnectAsyncInternal(status, false);
+        }
+
+        protected virtual void DisconnectRequest(CloseStatus status) {
+            lock (closeLock)
+                activeCloseTask ??= DisconnectAsyncInternal(status, true);
         }
 
         public virtual Task DisconnectAsync() {
@@ -1169,24 +1224,43 @@ namespace Zorbo.Net
 
         public virtual Task DisconnectAsync(CloseStatus status) {
             lock (closeLock)
-                return activeCloseTask ??= DisconnectAsyncInternal(status);
+                return activeCloseTask ??= DisconnectAsyncInternal(status, false);
         }
 
-        protected virtual async Task DisconnectAsyncInternal(CloseStatus status) {
-            if (Protocol == SocketProtocol.Udp)
-                await CloseAsync();
-            else {
-                if (IsConnected &&
-                    // caller is averting the close handshake
-                    status != CloseStatus.Empty &&
-                    // socket read returned 0, no point trying to send
-                    status != CloseStatus.EndpointUnavailable) {
-                    isClosing = true;
-                    await SendAsync(new Close(status));
+        protected virtual async Task DisconnectAsyncInternal(CloseStatus status, bool peerRequested) {
+            if (IsConnected &&
+                handshake == Handshake.Finished &&
+                status != CloseStatus.EndpointUnavailable) {
+
+                isClosing = true;
+                await SendAsync(new Close(status));
+
+                if (!peerRequested) {
+                    // attempt to wait for a close response
+                    try {
+                        var timeout = TimeSpan.FromMilliseconds(300);
+                        if (isReading) {
+                            // using read loop
+                            await disconnectTcs.Task.WaitAsync(timeout);
+                        }
+                        else { // using async read
+                            if (activeReadTask is not null && !activeReadTask.IsCompleted)
+                                await activeReadTask.WaitAsync(timeout);
+
+                            var stream = GetSocketStream();
+                            if (stream is not null) {
+                                // it doesn't matter what the peer sends at this point
+                                // if they sent anything other than a close frame, we'd close anyway
+                                using var reader = new ZBinaryReader(stream, true);
+                                await ReadMessageAsync(reader).WaitAsync(timeout);
+                            }
+                        }
+                    }
+                    catch (TimeoutException) { }
                 }
-                await CloseAsync();
-                await OnDisconnected(status);
             }
+            await CloseAsync();
+            await OnDisconnected(status);
         }
 
         #endregion
@@ -1202,32 +1276,25 @@ namespace Zorbo.Net
             isListening = false;
             isReading = false;
 
+            if (activeWriteTask is not null && !activeWriteTask.IsCompleted)
+                await activeWriteTask;
+            
             if (acceptTokenSource is not null)
                 await acceptTokenSource.CancelAsync();
 
             if (readTokenSource is not null)
                 await readTokenSource.CancelAsync();
 
-            if (activeWriteTask is not null) {
+            if (activeReadTask is not null && !activeReadTask.IsCompleted)
                 try {
-                    await activeWriteTask;
+                    await activeReadTask.WaitAsync(TimeSpan.FromMilliseconds(300));
                 }
-                catch (Exception ex) {
-                    await OnException(ex, false);
-                }
-                activeWriteTask = null;
-            }
+                catch (TimeoutException) { }
 
             if (socket is not null) {
                 await socket.DestroyAsync();
                 socket = null;
             }
-
-            acceptTokenSource?.Dispose();
-            acceptTokenSource = null;
-
-            readTokenSource?.Dispose();
-            readTokenSource = null;
 
             if (sslStream is not null)
                 await sslStream.DisposeAsync();
@@ -1240,6 +1307,16 @@ namespace Zorbo.Net
             if (messageStream is not null)
                 await messageStream.DisposeAsync();
             messageStream = null;
+
+            acceptTokenSource?.Dispose();
+            acceptTokenSource = null;
+            activeAcceptTask = null;
+
+            readTokenSource?.Dispose();
+            readTokenSource = null;
+
+            activeWriteTask = null;
+            activeReadTask = null;
 
             Monitor.Reset();
 

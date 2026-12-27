@@ -22,7 +22,8 @@ namespace Zorbo.Data
                 Converters = {
                     new JsonByteArrayConverter(),
                     new JsonDateTimeConverter(),
-                    new JsonIPAddressConverter()
+                    new JsonIPAddressConverter(),
+                    new JsonSecureStringConverter()
                 }
             };
         }

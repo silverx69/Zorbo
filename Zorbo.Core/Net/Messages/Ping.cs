@@ -5,8 +5,12 @@
         public Ping() { }
         public Ping(byte[] bytes) : base(bytes) { }
 
-        public static explicit operator Ping(byte[] bytes) => new(bytes);
+        public static explicit operator Ping(byte[] bytes)
+            => new(bytes);
 
-        public static explicit operator Pong(Ping ping) => new(ping?.Data ?? []);
+        public static explicit operator Pong(Ping ping) {
+            ArgumentNullException.ThrowIfNull(ping, nameof(ping));
+            return new Pong(ping.Data);
+        }
     }
 }

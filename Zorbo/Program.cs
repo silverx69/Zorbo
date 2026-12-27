@@ -1,4 +1,5 @@
 ﻿using System.Buffers;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -84,7 +85,7 @@ namespace Zorbo
         static async Task Run() {
             await TestZorboSocketListener();
             //await TestZorboChatServer();
-            //await TestZorboSocketUDP();
+            await TestZorboSocketUDP();
             Console.Read();
         }
 
@@ -287,8 +288,9 @@ namespace Zorbo
             listener.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
             listener.Listen();
             listener.BeginAccept();
-            //TestTcpClientToZorboSocket();
-            //TestWebSocketToZorboSocket();
+            
+            TestTcpClientToZorboSocket();
+            TestWebSocketToZorboSocket();
             TestZorboSocketToZorboSocket();
         }
 
@@ -334,10 +336,14 @@ namespace Zorbo
 
             // read echo from ZorboSocket
             byte[] buffer = ArrayPool<byte>.Shared.Rent(8192);
-            int count = await stream.ReadAsync(buffer, default);
+
+            // frame totalSize - maskLen
+            int expectedSize = (int)frame.TotalSize - 4;
+
+            await stream.ReadExactlyAsync(buffer.AsMemory(0, expectedSize));
 
             // read frame data
-            using var reader = new ZBinaryReader(buffer, 0, count);
+            using var reader = new ZBinaryReader(buffer, 0, expectedSize);
             frame = await FrameReader.ReadAsync(reader);
 
             // load payload into binary reader
@@ -401,7 +407,7 @@ namespace Zorbo
             //client.Connected += Client_Connected;
             //client.Rejected += Client_Rejected;
             //client.Received += Client_Received;
-            //client.Exception += Client_Exception;
+            client.Exception += Client_Exception;
             //client.Disconnected += Client_Disconnected;
 
             // accept self-signed certificates
@@ -416,13 +422,25 @@ namespace Zorbo
 
                 await client.SendAsync(OBJ1);
 
-                var response = await client.ReceiveAsync();
+                var response = client.ReceiveAsync();
+                var response2 = client.ReceiveAsync();
 
-                Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
+                Debug.Assert(response != response2);
 
-                await Task.Delay(1000);
+                //Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
+
+                //await Task.Delay(1000);
+                Task.WaitAny(response, response2);
+                //Task.WaitAll(response, response2);
 
                 await client.DisconnectAsync();
+
+                var result = await response;
+                Console.WriteLine(result == null ? "Receive interrupted." : "Receive completed.");
+
+                var result2 = await response2;
+                Console.WriteLine(result2 == null ? "Receive2 interrupted." : "Receive2 completed.");
+
                 Console.WriteLine("ZorboSocket disconnected.");
 
                 await Task.Delay(1000);
@@ -440,7 +458,7 @@ namespace Zorbo
             serverClient.Received += Listener_Received;
             serverClient.Exception += Listener_Exception;
             serverClient.Disconnected += Listener_Disconnected;
-            serverClient.Receive();
+            serverClient.BeginReceive();
 
             //await TestServerSendsHTTPRequest(serverClient);
         }
@@ -462,7 +480,7 @@ namespace Zorbo
         }
 
         static Task Listener_Exception(IZorboSocket sender, ExceptionEventArgs e) {
-            Console.WriteLine("Server threw exception: {0}", e.Exception.Message);
+            Console.WriteLine("Server client threw exception: {0}", e.Exception.Message);
             return Task.CompletedTask;
         }
 
@@ -478,6 +496,7 @@ namespace Zorbo
 
             // echo client message
             sender.Send(e.Message, e.MessageType);
+            //sender.Send(e.Message, e.MessageType);
             return Task.CompletedTask;
         }
 
@@ -485,10 +504,10 @@ namespace Zorbo
 
         #region " ZorboSocket Event Handlers "
 
-        static async Task Client_Connected(IZorboSocket sender, EventArgs e) {
+        static async Task Client_Connected(IZorboSocket sender, EventArgs _) {
             Console.WriteLine("ZorboSocket connected successfully.");
             // send from ZorboSocket to ZorboSocket
-            sender.Receive();
+            sender.BeginReceive();
             sender.Send(OBJ1);
             //await TestClientReconnect(sender);
         }
@@ -540,21 +559,21 @@ namespace Zorbo
             clientA.Bind(new(IPAddress.IPv6Any, 0));
             clientA.Received += UdpClient_Received;
             clientA.Exception += UdpClient_Exception;
-            clientA.Receive();
+            clientA.BeginReceive();
 
             var clientB = new ZorboSocket(SocketProtocol.Udp);
 
             clientB.Bind(new(IPAddress.IPv6Any, 0));
             clientB.Received += UdpClient_Received;
             clientB.Exception += UdpClient_Exception;
-            clientB.Receive();
+            clientB.BeginReceive();
 
             var clientC = new ZorboSocket(SocketProtocol.Udp);
 
             clientC.Bind(new(IPAddress.IPv6Any, 0));
             clientC.Received += UdpClient_Received;
             clientC.Exception += UdpClient_Exception;
-            clientC.Receive();
+            clientC.BeginReceive();
 
             var endpointA = new IPEndPoint(IPAddress.IPv6Loopback, clientA.LocalEndPoint.Port);
 

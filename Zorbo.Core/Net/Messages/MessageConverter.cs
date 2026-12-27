@@ -58,12 +58,12 @@ namespace Zorbo.Net.Messages
 
                     if (rtype is null) return null;
 
-                    return new(jmsg.Id, msgType, await JsonSerializer.DeserializeAsync(jmsg.Message.GetString(), rtype.Type, cancellationToken));
+                    return new(jmsg.Id, msgType, await JsonSerializer.DeserializeAsync(jmsg.Message.GetRawText(), rtype.Type, cancellationToken));
                 }
             }
         }
 
-        public static ReflectedType FindMessageType(ushort id) {
+        protected static ReflectedType FindMessageType(ushort id) {
             lock (dictionaryLock) {
                 if (messageTypes.TryGetValue(id, out ReflectedType reflectedType))
                     return reflectedType;

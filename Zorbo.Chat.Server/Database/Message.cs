@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations.Schema;
+using System.Reflection.Metadata.Ecma335;
 
 namespace Zorbo.Chat.Server.Database
 {
@@ -38,7 +39,9 @@ namespace Zorbo.Chat.Server.Database
         public DateTime Updated { get; set; }
 
         public bool Equals(Message other) {
-            return (other?.Id ?? 0) == Id;
+            if (other is null)
+                return false;
+            return other.Id == Id;
         }
 
         public override bool Equals(object obj) {

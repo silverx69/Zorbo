@@ -36,7 +36,9 @@ namespace Zorbo.Chat.Server.Database
         public Profile(IClientProfile profile) : base(profile) { }
 
         public bool Equals(Profile other) {
-            return (other?.Id ?? 0) == Id;
+            if (other is null)
+                return false;
+            return other.Id == Id;
         }
 
         public override bool Equals(object obj) {

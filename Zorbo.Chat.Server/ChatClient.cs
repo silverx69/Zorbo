@@ -1,4 +1,5 @@
-﻿using System.ComponentModel.DataAnnotations;
+﻿using System.Buffers.Binary;
+using System.ComponentModel.DataAnnotations;
 using System.Net;
 using Zorbo.Chat.Messages;
 using Zorbo.Net;
@@ -8,6 +9,7 @@ namespace Zorbo.Chat.Server
 {
     public class ChatClient : IDisposable, IAsyncDisposable
     {
+
         public bool IsLocalHost {
             get;
             internal set;
@@ -43,6 +45,16 @@ namespace Zorbo.Chat.Server
 
         public IPEndPoint RemoteEndPoint {
             get { return Socket?.RemoteEndPoint; }
+        }
+
+        public DateTime LastUpdate {
+            get;
+            internal set;
+        }
+
+        public DateTime LastHeartbeat {
+            get;
+            internal set;
         }
 
         internal class UploadStream : IDisposable, IAsyncDisposable
@@ -103,6 +115,7 @@ namespace Zorbo.Chat.Server
             Socket.Exception += OnException;
             Socket.Disconnected += OnDisconnected;
             Socket.MessageType = messageType;
+            LastUpdate = LastHeartbeat = DateTime.Now;
         }
 
         public void CheckUpdate() {
@@ -139,6 +152,20 @@ namespace Zorbo.Chat.Server
             else
                 // if we're sending an invalid message, throw an exception
                 throw new ValidationException(results[0].ErrorMessage);
+        }
+
+        internal void SendHearbeat(DateTime time) {
+            byte[] tmp = new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(tmp, time.Ticks);
+            // skip validation
+            Socket.Send(new Ping(tmp));
+        }
+
+        internal async Task SendHearbeatAsync(DateTime time) {
+            byte[] tmp = new byte[sizeof(long)];
+            BinaryPrimitives.WriteInt64LittleEndian(tmp, time.Ticks);
+            // skip validation
+            await Socket.SendAsync(new Ping(tmp));
         }
 
         protected virtual Task OnReceived(IZorboSocket sender, ReceivedEventArgs e) {

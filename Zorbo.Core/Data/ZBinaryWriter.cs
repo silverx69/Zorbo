@@ -78,11 +78,11 @@ namespace Zorbo.Data
         }
 
         public virtual ValueTask WriteAsync(bool value, CancellationToken cancellationToken = default) {
-            return WriteAsync([Convert.ToByte(value)], cancellationToken);
+            return WriteAsync([(byte)(value ? 1 : 0)], cancellationToken);
         }
 
         public virtual ValueTask WriteAsync(sbyte value, CancellationToken cancellationToken = default) {
-            return WriteAsync([Convert.ToByte(value)], cancellationToken);
+            return WriteAsync([(byte)value], cancellationToken);
         }
 
         public virtual ValueTask WriteAsync(byte value, CancellationToken cancellationToken = default) {
@@ -149,16 +149,16 @@ namespace Zorbo.Data
             return WriteAsync(Encoding.GetBytes([value]), cancellationToken);
         }
 
-        public virtual ValueTask WriteAsync(char[] value, bool prefix = true, CancellationToken cancellationToken = default) {
+        public virtual async ValueTask WriteAsync(char[] value, bool prefix = true, CancellationToken cancellationToken = default) {
             if (prefix)
-                Write7BitEncodedInt(Encoding.GetByteCount(value));
-            return WriteAsync(Encoding.GetBytes(value), cancellationToken);
+                await Write7BitEncodedIntAsync(Encoding.GetByteCount(value), cancellationToken);
+            await WriteAsync(Encoding.GetBytes(value), cancellationToken);
         }
 
-        public virtual ValueTask WriteAsync(char[] value, int index, int count, bool prefix = true, CancellationToken cancellationToken = default) {
+        public virtual async ValueTask WriteAsync(char[] value, int index, int count, bool prefix = true, CancellationToken cancellationToken = default) {
             if (prefix)
-                Write7BitEncodedInt(Encoding.GetByteCount(value.AsMemory(index, count).ToArray()));
-            return WriteAsync(Encoding.GetBytes(value, index, count), cancellationToken);
+                await Write7BitEncodedIntAsync(Encoding.GetByteCount(value, index, count), cancellationToken);
+            await WriteAsync(Encoding.GetBytes(value, index, count), cancellationToken);
         }
 
         public override void Write(string value) {
@@ -180,14 +180,14 @@ namespace Zorbo.Data
             return WriteAsync(value, true, cancellationToken);
         }
 
-        public virtual ValueTask WriteAsync(string value, bool prefix, CancellationToken cancellationToken = default) {
+        public virtual async ValueTask WriteAsync(string value, bool prefix, CancellationToken cancellationToken = default) {
             value ??= string.Empty;
             if (prefix) {
-                Write7BitEncodedInt(Encoding.GetByteCount(value));
-                return WriteAsync(Encoding.GetBytes(value), cancellationToken);
+                await Write7BitEncodedIntAsync(Encoding.GetByteCount(value), cancellationToken);
+                await WriteAsync(Encoding.GetBytes(value), cancellationToken);
             }
             else {
-                return WriteAsync(Encoding.GetBytes(value), cancellationToken);
+                await WriteAsync(Encoding.GetBytes(value), cancellationToken);
             }
         }
 
@@ -285,6 +285,28 @@ namespace Zorbo.Data
             Memory<byte> tmp = new byte[sizeof(double)];
             BinaryPrimitives.WriteDoubleBigEndian(tmp.Span, value);
             return WriteAsync(tmp, cancellationToken);
+        }
+
+        public virtual async ValueTask Write7BitEncodedIntAsync(int value, CancellationToken cancellationToken = default) {
+            uint uValue = (uint)value;
+
+            while (uValue > 0x7Fu) {
+                await WriteAsync((byte)(uValue | ~0x7Fu), cancellationToken);
+                uValue >>= 7;
+            }
+
+            await WriteAsync((byte)uValue, cancellationToken);
+        }
+
+        public virtual async ValueTask Write7BitEncodedInt64Async(long value, CancellationToken cancellationToken = default) {
+            ulong uValue = (ulong)value;
+
+            while (uValue > 0x7Fu) {
+                await WriteAsync((byte)((uint)uValue | ~0x7Fu), cancellationToken);
+                uValue >>= 7;
+            }
+
+            await WriteAsync((byte)uValue, cancellationToken);
         }
 
         public byte[] ToArray() {

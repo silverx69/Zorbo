@@ -99,11 +99,13 @@ namespace Zorbo.Data
         }
 
         public virtual async ValueTask<sbyte> ReadSByteAsync(CancellationToken cancellationToken = default) {
-            return Convert.ToSByte(await ReadByteAsync(cancellationToken));
+            return (sbyte)await ReadByteAsync(cancellationToken);
         }
 
         public virtual async ValueTask<byte> ReadByteAsync(CancellationToken cancellationToken = default) {
-            return (byte)await ReadByteAsyncInternal(cancellationToken);
+            int value = await ReadByteAsyncInternal(cancellationToken);
+            if (value == -1) throw new EndOfStreamException();
+            return (byte)value;
         }
 
         public virtual async ValueTask<short> ReadInt16Async(CancellationToken cancellationToken = default) {
@@ -170,7 +172,7 @@ namespace Zorbo.Data
         }
 
         public virtual async ValueTask<char[]> ReadCharsAsync(CancellationToken cancellationToken = default) {
-            int len = Read7BitEncodedInt();
+            int len = await Read7BitEncodedIntAsync(cancellationToken);
             byte[] tmp = new byte[len];
             await ReadExactlyAsync(tmp, cancellationToken);
             return Encoding.GetChars(tmp);
@@ -196,8 +198,8 @@ namespace Zorbo.Data
             return Encoding.GetString(ReadBytes(count));
         }
 
-        public virtual ValueTask<string> ReadStringAsync(CancellationToken cancellationToken = default) {
-            return ReadStringAsync(Read7BitEncodedInt(), cancellationToken);
+        public virtual async ValueTask<string> ReadStringAsync(CancellationToken cancellationToken = default) {
+            return await ReadStringAsync(await Read7BitEncodedIntAsync(cancellationToken), cancellationToken);
         }
 
         public virtual async ValueTask<string> ReadStringAsync(int count, CancellationToken cancellationToken = default) {
@@ -288,12 +290,11 @@ namespace Zorbo.Data
             return BinaryPrimitives.ReadDoubleBigEndian(tmp.Span);
         }
 
-        readonly byte[] SingleByte = new byte[1];
-
         protected virtual async ValueTask<int> ReadByteAsyncInternal(CancellationToken cancellationToken = default) {
-            int ret = await BaseStream.ReadAsync(SingleByte, cancellationToken);
+            byte[] tmp = new byte[1];
+            int ret = await BaseStream.ReadAsync(tmp, cancellationToken);
             if (ret == 0) return -1;
-            return SingleByte[0];
+            return tmp[0];
         }
 
         protected virtual async ValueTask<int> ReadCharAsyncInternal(CancellationToken cancellationToken = default) {
@@ -380,6 +381,92 @@ namespace Zorbo.Data
             finally { ArrayPool<byte>.Shared.Return(charBytes); }
 
             return totalCharsRead;
+        }
+
+        /// <summary>
+        /// This is a copy of the base implementation of Read7BitEncodedInt, converted to be asynchronous. 
+        /// Framework embedded comments were slightly edited but persisted for clarity.
+        /// </summary>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        /// <exception cref="FormatException"></exception>
+        public virtual async ValueTask<int> Read7BitEncodedIntAsync(CancellationToken cancellationToken = default) {
+            uint result = 0;
+            byte byteReadJustNow;
+
+            // Unlike writing, we can't delegate to the 64-bit read on
+            // 64-bit platforms. The reason for this is that we want to
+            // stop consuming bytes if we encounter an integer overflow.
+
+            const int MaxBytesWithoutOverflow = 4;
+
+            for (int shift = 0; shift < MaxBytesWithoutOverflow * 7; shift += 7) {
+                // ReadByteAsync also handles end of stream cases for us.
+                byteReadJustNow = await ReadByteAsync(cancellationToken);
+
+                result |= (byteReadJustNow & 0x7Fu) << shift;
+
+                if (byteReadJustNow <= 0x7Fu)
+                    return (int)result; // early exit
+            }
+
+            // Read the 5th byte. Since we already read 28 bits,
+            // the value of this byte must fit within 4 bits (32 - 28),
+            // and it must not have the high bit set.
+
+            byteReadJustNow = await ReadByteAsync(cancellationToken);
+
+            if (byteReadJustNow > 0b_1111u)
+                throw new FormatException("7-bit encoded integer not in the correct format.");
+
+            result |= (uint)byteReadJustNow << (MaxBytesWithoutOverflow * 7);
+
+            return (int)result;
+        }
+
+        /// <summary>
+        /// This is a copy of the base implementation of Read7BitEncodedInt64, converted to be asynchronous. 
+        /// Framework embedded comments were slightly edited but persisted for clarity.
+        /// </summary>
+        /// <param name="cancellationToken"></param>
+        /// <returns></returns>
+        /// <exception cref="FormatException"></exception>
+        public virtual async ValueTask<long> Read7BitEncodedInt64Async(CancellationToken cancellationToken = default) {
+            ulong result = 0;
+            byte byteReadJustNow;
+
+            // Read the integer 7 bits at a time. The high bit
+            // of the byte when on means to continue reading more bytes.
+            //
+            // There are two failure cases: we've read more than 10 bytes,
+            // or the tenth byte is about to cause integer overflow.
+            // This means that we can read the first 9 bytes without
+            // worrying about integer overflow.
+
+            const int MaxBytesWithoutOverflow = 9;
+
+            for (int shift = 0; shift < MaxBytesWithoutOverflow * 7; shift += 7) {
+                // ReadByteAsync also handles end of stream cases for us.
+                byteReadJustNow = await ReadByteAsync(cancellationToken);
+
+                result |= (byteReadJustNow & 0x7Ful) << shift;
+
+                if (byteReadJustNow <= 0x7Fu)
+                    return (long)result; // early exit
+            }
+
+            // Read the 10th byte. Since we already read 63 bits,
+            // the value of this byte must fit within 1 bit (64 - 63),
+            // and it must not have the high bit set.
+
+            byteReadJustNow = await ReadByteAsync(cancellationToken);
+
+            if (byteReadJustNow > 0b_1u)
+                throw new FormatException("7-bit encoded integer not in the correct format.");
+
+            result |= (ulong)byteReadJustNow << (MaxBytesWithoutOverflow * 7);
+
+            return (long)result;
         }
 
         public byte[] ToArray() {

@@ -4,17 +4,17 @@
     <nav class="navbar navbar-expand navbar-light">
         <ul class="navbar-nav">
             <li class="nav-item">
-                <a class="nav-link" title="Bold" href="" @onclick="@(() => OnFormatClicked("\u00026"))" @onclick:preventDefault>
+                <a class="nav-link" title="Bold" href="" @onclick="@(() => OnFormatClicked("\u25A16"))" @onclick:preventDefault>
                     <strong>B</strong>
                 </a>
             </li>
             <li class="nav-item">
-                <a class="nav-link" title="Italic" href="" @onclick="@(() => OnFormatClicked("\u00029"))" @onclick:preventDefault>
+                <a class="nav-link" title="Italic" href="" @onclick="@(() => OnFormatClicked("\u25A19"))" @onclick:preventDefault>
                     <em>I</em>
                 </a>
             </li>
             <li class="nav-item">
-                <a class="nav-link" title="Underline" href="" @onclick="@(() => OnFormatClicked("\u00027"))" @onclick:preventDefault>
+                <a class="nav-link" title="Underline" href="" @onclick="@(() => OnFormatClicked("\u25A17"))" @onclick:preventDefault>
                     <u>U</u>
                 </a>
             </li>
@@ -124,7 +124,7 @@
         string value = e.Value.ToString();
         if (string.IsNullOrEmpty(value)) return;
         await ZorboInterop.SetValueAsync(ForegroundButton, null);
-        await ZorboInterop.InsertTextAsync(InputElement, "\u00023" + value);
+        await ZorboInterop.InsertTextAsync(InputElement, "\u25A13" + value);
         await OnInputTextInserted();
     }
 
@@ -132,7 +132,7 @@
         string value = e.Value.ToString();
         if (string.IsNullOrEmpty(value)) return;
         await ZorboInterop.SetValueAsync(BackgroundButton, null);
-        await ZorboInterop.InsertTextAsync(InputElement, "\u00025" + value);
+        await ZorboInterop.InsertTextAsync(InputElement, "\u25A15" + value);
         await OnInputTextInserted();
     }
 

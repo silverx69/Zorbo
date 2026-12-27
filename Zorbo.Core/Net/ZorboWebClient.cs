@@ -40,7 +40,6 @@ namespace Zorbo.Net
             get { return !isClosing && socket is not null && socket.State == WebSocketState.Open; }
         }
 
-        public bool IsListening => false;
 
         public bool IsWebSocket => true;
 
@@ -56,11 +55,6 @@ namespace Zorbo.Net
         public SocketProtocol Protocol => SocketProtocol.Tcp;
 
 
-        public IPEndPoint LocalEndPoint => null;
-
-        public IPEndPoint RemoteEndPoint => null;
-
-
         public int BufferSize { get; set; } = 16384; //16KB
 
         /// <summary>
@@ -74,12 +68,17 @@ namespace Zorbo.Net
         public int MaxMessageSize { get; set; } = 10485760; //10MB
 
 
+        // * Not supported 
+        bool IZorboSocket.IsListening => false;
+
+        IPEndPoint IZorboSocket.LocalEndPoint => null;
+
+        IPEndPoint IZorboSocket.RemoteEndPoint => null;
+
         X509Certificate IZorboSocket.Certificate => null;
 
-        RemoteCertificateValidationCallback IZorboSocket.CertificateCallback {
-            get { return null; }
-            set { }
-        }
+        RemoteCertificateValidationCallback IZorboSocket.CertificateCallback => null;
+        // *
 
         protected class QueuedMessage(object msg, MessageType type)
         {
@@ -106,14 +105,6 @@ namespace Zorbo.Net
             writeQueue ??= [];
             readTokenSource ??= new CancellationTokenSource();
             messageStream ??= new MemoryStream();
-        }
-
-        public virtual void Bind(IPEndPoint endpoint) {
-            throw new PlatformNotSupportedException();
-        }
-
-        public virtual void Listen(int backlog = 100) {
-            throw new PlatformNotSupportedException();
         }
 
         public virtual void Connect(Uri uri) {
@@ -262,7 +253,7 @@ namespace Zorbo.Net
                     return;
                 }
                 isWriting = true;
-                activeWriteTask = SendAsyncInternal(msg, type, true);
+                activeWriteTask = SendAsyncInternal(msg, type);
             }
         }
 
@@ -285,42 +276,40 @@ namespace Zorbo.Net
                     return activeWriteTask;
                 }
                 isWriting = true;
-                return activeWriteTask = SendAsyncInternal(msg, type, false);
+                return activeWriteTask = SendAsyncInternal(msg, type);
             }
         }
 
-        protected virtual async Task SendAsyncInternal(object msg, MessageType type, bool @event) {
+        protected virtual async Task SendAsyncInternal(object msg, MessageType type) {
             try {
                 do {
                     await Write(msg, type);
 
                     lock (writeLock) {
-                        if (writeQueue.TryDequeue(out var queued)) {
-                            msg = queued.Message;
-                            type = queued.Type;
+                        if (writeQueue is null || !writeQueue.TryDequeue(out var queued)) {
+                            isWriting = false;
+                            return;
                         }
-                        else isWriting = false;
+                        msg = queued.Message;
+                        type = queued.Type;
                     }
                 }
-                while (isWriting && IsConnected);
+                while (isWriting);
             }
-            catch (Exception ex) {
-                await OnException(ex);
-                if (@event) return;
-                throw;
-            }
+            catch (Exception ex) { await OnException(ex); }
         }
-
-        #endregion
 
         protected virtual async Task Write(object msg, MessageType type) {
             using var writer = new ZBinaryWriter();
-            if (msg is Raw raw)
-                await socket.SendAsync(raw.Data.AsMemory(raw.Index, raw.Count), (WebSocketMessageType)type, true, default);
-            else {
-                await Converter.WriteAsync(writer, msg, type);
-                await WriteFrame(writer, type);
+            try {
+                if (msg is Raw raw)
+                    await socket.SendAsync(raw.Data.AsMemory(raw.Index, raw.Count), (WebSocketMessageType)type, true, default);
+                else {
+                    await Converter.WriteAsync(writer, msg, type);
+                    await WriteFrame(writer, type);
+                }
             }
+            catch (Exception ex) { await OnException(ex); }
         }
 
         protected virtual async Task WriteFrame(ZBinaryWriter writer, MessageType type) {
@@ -337,10 +326,13 @@ namespace Zorbo.Net
                     await socket.SendAsync(buffer, (WebSocketMessageType)type, true, default);
                 }
             }
+            catch (Exception ex) { await OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
         }
 
-        public virtual void Receive() {
+        #endregion
+
+        public virtual void BeginReceive() {
             lock (readLock) {
                 if (isReading)
                     throw new InvalidOperationException("Receive loop already initiated.");
@@ -350,23 +342,29 @@ namespace Zorbo.Net
         }
 
         protected virtual async Task ReceiveLoop() {
-            isReading = true;
-            try {
-                do {
-                    if (await ReceiveAsyncInternal() == null)
-                        break;
-                }
-                while (isReading && IsConnected);
+            do {
+                if (await ReceiveAsyncInternal() == null)
+                    break;
             }
-            catch (Exception ex) { await OnException(ex); }
+            while (isReading);
         }
 
         public virtual Task<MessageResult> ReceiveAsync() {
             lock (readLock) {
                 if (isReading)
-                    throw new InvalidOperationException("Receive loop already initiated.");
-                //intentionally not assigning to activeReadTask here;
-                return ReceiveAsyncInternal();
+                    throw new InvalidOperationException("Receive loop has already been initiated.");
+
+                Task<MessageResult> newTask;
+
+                if (activeReadTask is null || activeReadTask.IsCompleted)
+                    newTask = ReceiveAsyncInternal();
+                else
+                    newTask = activeReadTask
+                        .ContinueWith((t) => ReceiveAsyncInternal(), TaskScheduler.Default)
+                        .Unwrap();
+
+                activeReadTask = newTask;
+                return newTask;
             }
         }
 
@@ -410,6 +408,7 @@ namespace Zorbo.Net
                 while (IsConnected);
             }
             catch (OperationCanceledException) { }
+            catch (Exception ex) { await OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
             return null;
         }
@@ -430,7 +429,7 @@ namespace Zorbo.Net
         }
 
         protected virtual async Task OnMessageReceived(MessageResult result, MessageType type) {
-            await (Received?.Invoke(this, new(result.Id, result.Message, type, RemoteEndPoint)) ?? Task.CompletedTask);
+            await (Received?.Invoke(this, new(result.Id, result.Message, type, null)) ?? Task.CompletedTask);
         }
 
         protected virtual Task OnException(Exception ex, CloseStatus closeStatus) {
@@ -487,29 +486,31 @@ namespace Zorbo.Net
         public virtual async Task CloseAsync() {
             isReading = false;
 
+            if (activeWriteTask is not null && !activeWriteTask.IsCompleted)
+                await activeWriteTask;
+
             if (readTokenSource is not null)
                 await readTokenSource.CancelAsync();
 
-            if (activeWriteTask is not null) {
+            if (activeReadTask is not null && !activeReadTask.IsCompleted)
                 try {
-                    await activeWriteTask;
+                    await activeReadTask.WaitAsync(TimeSpan.FromMilliseconds(300));
                 }
-                catch (Exception ex) {
-                    await OnException(ex, false);
-                }
-                activeWriteTask = null;
-            }
+                catch (TimeoutException) { }
 
             socket?.Dispose();
             socket = null;
-
-            readTokenSource?.Dispose();
-            readTokenSource = null;
 
             if (messageStream is not null) {
                 await messageStream.DisposeAsync();
                 messageStream = null;
             }
+
+            readTokenSource?.Dispose();
+            readTokenSource = null;
+
+            activeWriteTask = null;
+            activeReadTask = null;
 
             Monitor.Reset();
 
@@ -540,11 +541,22 @@ namespace Zorbo.Net
             Disconnected = null;
         }
 
-        public event SocketEventHandler<RejectedEventArgs> Rejected;
-        public event SocketEventHandler<EventArgs> Connected;
-        public event SocketEventHandler<ReceivedEventArgs> Received;
-        public event SocketEventHandler<ExceptionEventArgs> Exception;
-        public event SocketEventHandler<DisconnectEventArgs> Disconnected;
+
+        void IZorboSocket.Bind(IPEndPoint endpoint) {
+            throw new PlatformNotSupportedException();
+        }
+
+        void IZorboSocket.Listen(int backlog) {
+            throw new PlatformNotSupportedException();
+        }
+
+        void IZorboSocket.BeginAccept() {
+            throw new PlatformNotSupportedException();
+        }
+
+        Task<IZorboSocket> IZorboSocket.AcceptAsync() {
+            throw new PlatformNotSupportedException();
+        }
 
         event SocketEventHandler<AcceptEventArgs> IZorboSocket.Accepted {
             add { throw new PlatformNotSupportedException(); }
@@ -555,5 +567,11 @@ namespace Zorbo.Net
             add { throw new PlatformNotSupportedException(); }
             remove { throw new PlatformNotSupportedException(); }
         }
+
+        public event SocketEventHandler<EventArgs> Connected;
+        public event SocketEventHandler<RejectedEventArgs> Rejected;
+        public event SocketEventHandler<ReceivedEventArgs> Received;
+        public event SocketEventHandler<ExceptionEventArgs> Exception;
+        public event SocketEventHandler<DisconnectEventArgs> Disconnected;
     }
 }

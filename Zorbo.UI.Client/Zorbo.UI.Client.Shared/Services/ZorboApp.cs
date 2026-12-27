@@ -80,8 +80,14 @@ namespace Zorbo.UI.Client.Shared.Services
 
         private async Task LoadAsyncInternal() {
             var tmp = await LocalStorage.GetItemAsync<ChatClientSettings>("ZorboApp.Settings");
-            Settings.ShowJoinPart = tmp.ShowJoinPart;
+
+            if (tmp.Profile.Guid == Guid.Empty)
+                tmp.Profile.Guid = Guid.NewGuid();
+
+            Settings.Profile.CopyFrom(tmp.Profile);
             Settings.ShowUserlist = tmp.ShowUserlist;
+            Settings.ShowJoinPart = tmp.ShowJoinPart;
+
             OnPropertyChanged(nameof(Settings));
             IsInitialized = true;
         }
@@ -96,7 +102,7 @@ namespace Zorbo.UI.Client.Shared.Services
 
         public ZorboChat OpenChat(ServerDetails server) {
             // just a simple check for now
-            var ret = chats.Find((s) => 
+            var ret = chatsRO.Find((s) => 
                 s.Server.HostName == server.HostName && 
                 s.Server.HostPort == server.HostPort);
             if (ret is null)

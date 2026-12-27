@@ -20,14 +20,14 @@ namespace Zorbo.Net
 
         public static async Task WriteHeaderAsync(ZBinaryWriter writer, Frame frame, CancellationToken cancellationToken = default) {
             frame.TotalSize = 0;
-            
-            int length = (int)frame.Length;
-            
+
+            long length = frame.Length;
+
             byte first = (byte)(frame.IsFinal ? 0b1_0_0_0_0000 : 0b0_0_0_0_0000);
             byte second = (byte)(frame.IsMasked ? 0b1_0000000 : 0b0_0000000);
 
             await writer.WriteAsync((byte)(first + frame.OpCode), cancellationToken);
-            
+
             frame.TotalSize += 1;
 
             if (length <= 125) {
@@ -52,17 +52,16 @@ namespace Zorbo.Net
 
             if (frame.IsMasked) {
                 byte[] mask = new byte[4];
-                
                 RandomNumberGenerator.Fill(mask);
+                
+                await writer.WriteAsync(mask, cancellationToken);
+                frame.TotalSize += mask.Length;
 
                 for (int i = 0; i < length; i++)
-                    input[i] = (byte)(input[i] ^ mask[i % 4]);
-
-                await writer.WriteAsync(mask, cancellationToken);
-                frame.TotalSize += 4;
+                    await writer.WriteAsync((byte)(input[i] ^ mask[i % 4]), cancellationToken);
             }
+            else await writer.WriteAsync(input, 0, length, cancellationToken);
 
-            await writer.WriteAsync(input, 0, length, cancellationToken);
             frame.TotalSize += frame.Length;
         }
 
@@ -76,7 +75,7 @@ namespace Zorbo.Net
         }
 
         public static async Task<Frame> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
-            var frame = await ReadHeaderAsync(reader);
+            var frame = await ReadHeaderAsync(reader, cancellationToken);
             if (frame.Incomplete) return frame;
             return await ReadPayloadAsync(reader, frame, cancellationToken);
         }

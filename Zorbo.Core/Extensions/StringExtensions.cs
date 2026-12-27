@@ -57,13 +57,14 @@ namespace Zorbo
                 sb.Append(str);
                 sb.Append(delim);
             }
-            sb.Remove(sb.Length - delim.Length, delim.Length);
+            if (sb.Length > 0)
+                sb.Remove(sb.Length - delim.Length, delim.Length);
             return sb.ToString();
         }
 
         public static string ToNativeString(this SecureString secure) {
             if (secure is null)
-                return string.Empty;
+                return null;
             IntPtr ptr = IntPtr.Zero;
             try {
                 ptr = Marshal.SecureStringToGlobalAllocUnicode(secure);
@@ -76,8 +77,11 @@ namespace Zorbo
         }
 
         public static SecureString ToSecureString(this string unsecure) {
+            if (unsecure is null)
+                return null;
             var ret = new SecureString();
-            foreach (char c in unsecure) ret.AppendChar(c);
+            foreach (char c in unsecure)
+                ret.AppendChar(c);
             ret.MakeReadOnly();
             return ret;
         }

@@ -66,10 +66,13 @@ namespace Zorbo.Net
         IPEndPoint RemoteEndPoint { get; }
 
         X509Certificate Certificate { get; }
-        RemoteCertificateValidationCallback CertificateCallback { get; set; }
+        RemoteCertificateValidationCallback CertificateCallback { get; }
 
         void Bind(IPEndPoint endpoint);
         void Listen(int backlog = 100);
+        
+        void BeginAccept();
+        Task<IZorboSocket> AcceptAsync();
 
         void Connect(Uri uri);
         void Connect(string host, int port);
@@ -91,7 +94,8 @@ namespace Zorbo.Net
         Task SendAsync(object message, EndPoint endpoint);
         Task SendAsync(object message, EndPoint endpoint, MessageType type);
 
-        void Receive();
+        void BeginReceive();
+        Task<MessageResult> ReceiveAsync();
 
         void Disconnect();
         void Disconnect(CloseStatus status);

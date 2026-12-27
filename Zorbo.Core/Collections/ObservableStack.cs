@@ -15,13 +15,18 @@ namespace Zorbo.Collections
 
         public Lock SyncRoot { get { return list.SyncRoot; } }
 
+
         bool ICollection.IsSynchronized { get { return true; } }
 
         object ICollection.SyncRoot { get { return this; } }
 
-        public ObservableStack() {
-            list = [];
+
+        public ObservableStack() : this(true) { }
+
+        public ObservableStack(bool useSnapshotEnumerator) {
+            list = [with(useSnapshotEnumerator)];
         }
+
 
         public T Pop() {
             lock (list.SyncRoot) {

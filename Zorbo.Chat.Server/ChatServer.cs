@@ -103,7 +103,7 @@ namespace Zorbo.Chat.Server
             ArgumentNullException.ThrowIfNull(directories, nameof(directories));
             this.idPool = [];
             this.pending = [];
-            this.clients = [];
+            this.clients = new(false);
             this.clientsRO = new(clients);
             this.directories = directories;
             this.configFile = Path.Combine(directories.AppData, "config.json");
@@ -172,12 +172,13 @@ namespace Zorbo.Chat.Server
         }
 
         private void CreateListener() {
-            timer = new Timer(UpdateTimer, null, 30000, 30000);
+            timer = new Timer(UpdateTimer, null, 5000, 5000);
             
             listener = new ZorboSocket();
             
             listener.IsSecureSocket = true;
-            listener.Certificate = GenerateCertificate("password");
+            listener.ReceiveControlMessages = true;
+            listener.Certificate = GenerateCertificate();
 
             listener.Accepted += this.OnListenerAccepted;
             listener.Rejected += this.OnListenerRejected;
@@ -196,11 +197,17 @@ namespace Zorbo.Chat.Server
             var now = DateTime.Now;
             foreach(var client in pending) {
                 if (now.Subtract(client.JoinTime).TotalMinutes > 1.0d)
-                    client.Socket.Disconnect(CloseStatus.Empty);
+                    client.Socket.Disconnect();
             }
 
-            foreach(var client in clients) {
-
+            foreach(var client in clientsRO) {
+                if (now.Subtract(client.LastUpdate).TotalMinutes >= 5d) {
+                    client.Disconnect(CloseStatus.PolicyViolation);
+                }
+                else if (now.Subtract(client.LastHeartbeat).TotalSeconds >= 30d) {
+                    client.LastHeartbeat = now;
+                    client.SendHearbeat(now);
+                }
             }
         }
 
@@ -219,7 +226,7 @@ namespace Zorbo.Chat.Server
             pending.ForEach(s => s.Dispose());
             pending.Clear();
 
-            clients.ForEach(s => s.Dispose());
+            clientsRO.ForEach(s => s.Dispose());
             clients.Clear();
             OnPropertyChanged(nameof(Clients));
 
@@ -242,7 +249,7 @@ namespace Zorbo.Chat.Server
                 await s.DisposeAsync();
             pending.Clear();
 
-            foreach (var s in clients)
+            foreach (var s in clientsRO)
                 await s.DisposeAsync();
             clients.Clear();
             OnPropertyChanged(nameof(Clients));
@@ -253,20 +260,25 @@ namespace Zorbo.Chat.Server
 
         // temporary-ish
         // if the server name or public address changes this needs to be updated
-        private X509Certificate2 GenerateCertificate(string password = null) {
-            string privateKey = Path.Combine(directories.Certificates, "server.pfx");
-            if (!File.Exists(privateKey)) {
+        private X509Certificate2 GenerateCertificate() {
+
+            if (string.IsNullOrEmpty(Settings.Certificate.Filename))
+                Settings.Certificate.Filename = "server.pfx";
+
+            string path = Path.Combine(directories.Certificates, Settings.Certificate.Filename);
+            string password = Settings.Certificate.Password.ToNativeString();
+
+            if (!File.Exists(path)) {
                 return Certificates.Generate(new CertGenerationOptions() {
                     Name = Settings.Profile.Name,
                     Password = password,
-                    //Address = Network.GetLocalAddresses(),
                     LocalAddresses = Network.GetLocalAddresses(),
-                    PrivateFile = privateKey,
+                    PrivateFile = path,
                     PublicFile = Path.Combine(directories.Certificates, "server.pub.cer")
                 });
             }
             return X509CertificateLoader.LoadPkcs12FromFile(
-                privateKey,
+                path,
                 password,
                 // required if using ApplicationPoolIdentity on IIS
                 X509KeyStorageFlags.MachineKeySet
@@ -274,12 +286,12 @@ namespace Zorbo.Chat.Server
         }
 
         public void Send(Predicate<ChatClient> predicate, object message) {
-            foreach (var client in clients)
+            foreach (var client in clientsRO)
                 if (predicate(client)) client.Send(message);
         }
 
         public async Task SendAsync(Predicate<ChatClient> predicate, object message) {
-            foreach (var client in clients)
+            foreach (var client in clientsRO)
                 if (predicate(client)) await client.SendAsync(message);
         }
 
@@ -293,25 +305,27 @@ namespace Zorbo.Chat.Server
 
             pending.Add(new Pending(client));
 
-            client.Receive();
+            client.BeginReceive();
             return Task.CompletedTask;
         }
 
         private Task OnListenerRejected(IZorboSocket sender, RejectedEventArgs e) {
-            throw e.Exception;
-            //return Task.CompletedTask;
+            //throw e.Exception;
+            return Task.CompletedTask;
         }
 
         private Task OnListenerException(IZorboSocket sender, ExceptionEventArgs e) {
-            throw e.Exception;
-            //return Task.CompletedTask;
+            //throw e.Exception;
+            return Task.CompletedTask;
         }
-
 
         #region " Pending Connections "
 
         private async Task OnPendingReceived(IZorboSocket sender, ReceivedEventArgs e) {
-            // must be a login message
+            if (e.Message is ControlMessage)
+                return;
+
+            // must be a login message of some type
             if (e.Message is not ClientProfile login) {
                 sender.Disconnect(CloseStatus.PolicyViolation);
                 return;
@@ -346,7 +360,7 @@ namespace Zorbo.Chat.Server
                     var finfo = new FileInfo(Path.Combine(directories.Uploads, e.Resource));
                     if (!finfo.Exists) {
                         sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.NotFound));
-                        sender.Disconnect(CloseStatus.Empty);
+                        sender.Disconnect();
                         return;
                     }
 
@@ -354,7 +368,7 @@ namespace Zorbo.Chat.Server
 
                     if (string.IsNullOrEmpty(contentType)) {
                         sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.UnsupportedMediaType));
-                        sender.Disconnect(CloseStatus.Empty);
+                        sender.Disconnect();
                         return;
                     }
 
@@ -383,9 +397,6 @@ namespace Zorbo.Chat.Server
                 }
                 /*
                 case "POST": {
-                    Console.WriteLine($"POST {e.Resource}: {await e.Content.ReadStringAsync(false)}");
-                    sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.OK, extra_headers: [.. my_headers]));
-                    sender.Send((Raw)Encoding.UTF8.GetBytes(content));
                     break;
                 }
                 */
@@ -393,14 +404,12 @@ namespace Zorbo.Chat.Server
                     sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.MethodNotAllowed));
                     break;
             }
-
-            // here we're telling the socket not to send an OpCode.Close frame
-            sender.Disconnect(CloseStatus.Empty);
+            sender.Disconnect();
         }
 
         private Task OnPendingException(IZorboSocket sender, ExceptionEventArgs e) {
-            throw e.Exception;
-            //return Task.CompletedTask;
+            //throw e.Exception;
+            return Task.CompletedTask;
         }
 
         private async Task OnPendingDisconnected(IZorboSocket sender, DisconnectEventArgs e) {
@@ -415,7 +424,7 @@ namespace Zorbo.Chat.Server
         private async Task OnClientLogin(ChatClient sender, ClientProfile login) {
             using var ctx = await DbFactory.CreateDbContextAsync();
 
-            var candidate = new Profile(login) { 
+            var candidate = new Profile(login) {
                 Address = sender.RemoteEndPoint.Address
             };
 
@@ -439,26 +448,32 @@ namespace Zorbo.Chat.Server
             sender.Channel = await Channels.Default(ctx);
             sender.IsLocalHost = localAddresses.Any(s => s.Equals(sender.RemoteEndPoint.Address));
 
-            clients.Add(sender);
-            OnPropertyChanged(nameof(Clients));
-
             sender.Send(new ServerLoginAck(sender.Profile));
             sender.Send(Settings.Profile);
 
             var userlist = new ServerUserlist();
             var userjoin = new ServerJoined(sender.Profile);
 
-            foreach (var client in clients) {
-                if (client.Channel.Equals(sender.Channel)) {
-                    if (client != sender)
+            lock (clients.SyncRoot) {
+                foreach (var client in clients) {
+                    if (client.Channel == sender.Channel) {
                         client.Send(userjoin);
-                    userlist.Users.Add(client.Profile);
+                        userlist.Users.Add(client.Profile);
+                    }
                 }
+                userlist.Users.Add(sender.Profile);
+                sender.Send(userlist);
+                clients.Add(sender);
             }
-            sender.Send(userlist);
+            OnPropertyChanged(nameof(Clients));
         }
 
         private async Task OnClientReceived(ChatClient sender, ClientReceivedEventArgs e) {
+            sender.LastUpdate = DateTime.Now;
+
+            if (e.Message is ControlMessage)
+                return;
+
             switch (e.MessageId) {
                 case MessageId.CLIENT_ADMIN:
                     break;
@@ -584,7 +599,7 @@ namespace Zorbo.Chat.Server
                         // ShareError did not send start message or it expired
                     }
 
-                    if (!sender.Upload.Token.Equals(share.Token)) { 
+                    if (!sender.Upload.Token.Equals(share.Token)) {
                         // ShareError token does not belong to current upload
                     }
 
@@ -618,7 +633,7 @@ namespace Zorbo.Chat.Server
                             };
 
                             using var fileStream = new FileStream(
-                                Path.Combine(directories.Uploads, upload.FileName), 
+                                Path.Combine(directories.Uploads, upload.FileName),
                                 FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
 
                             await stream.CopyToAsync(fileStream);
@@ -646,8 +661,8 @@ namespace Zorbo.Chat.Server
         }
 
         private Task OnClientException(ChatClient sender, ExceptionEventArgs e) {
-            throw e.Exception;
-            //return Task.CompletedTask;
+            //throw e.Exception;
+            return Task.CompletedTask;
         }
 
         private async Task OnClientDisconnected(ChatClient sender, DisconnectEventArgs e) {

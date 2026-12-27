@@ -115,7 +115,7 @@ namespace Zorbo.Chat.Client
         }
 
         protected void Receive() {
-            Socket.Receive();
+            Socket.BeginReceive();
         }
 
         protected Task OnConnected(IZorboSocket sender, EventArgs e) {

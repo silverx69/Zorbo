@@ -5,7 +5,7 @@ namespace Zorbo.Collections
 {
     public class ObservableList<T> : Observable, IObservableList<T>
     {
-        readonly bool snapshot;
+        bool snapshot;
 
         readonly Lock m_lock = new();
         readonly List<T> m_list;
@@ -27,6 +27,10 @@ namespace Zorbo.Collections
 
         public virtual bool IsReadOnly { get => false; }
 
+        public virtual bool UseSnapshotEnumerator {
+            get { return snapshot; }
+            set { SetProperty(ref snapshot, value); }
+        }
 
         public Lock SyncRoot { get { return m_lock; } }
 
@@ -44,13 +48,15 @@ namespace Zorbo.Collections
         }
 
 
-        public ObservableList(bool useSnapshotEnumerator = true) {
+        public ObservableList() : this(true) { }
+
+        public ObservableList(bool useSnapshotEnumerator) {
             m_list = [];
             snapshot = useSnapshotEnumerator;
         }
 
         public ObservableList(int capacity, bool useSnapshotEnumerator = true) {
-            m_list = new List<T>(capacity);
+            m_list = [with(capacity)];
             snapshot = useSnapshotEnumerator;
         }
 
@@ -71,8 +77,21 @@ namespace Zorbo.Collections
             return -1;
         }
 
-        public virtual int IndexOf(T item) { lock (SyncRoot) return m_list.IndexOf(item); }
+        public virtual int IndexOf(T item) { 
+            lock (SyncRoot) 
+                return m_list.IndexOf(item);
+        }
 
+        public virtual int IndexOf(Predicate<T> match) {
+            T item;
+            lock (SyncRoot) {
+                for (int i = 0; i < m_list.Count; i++) {
+                    item = m_list[i];
+                    if (match(item)) return i;
+                }
+            }
+            return -1;
+        }
 
         bool IList.Contains(object value) {
             if (value is T v)
@@ -80,16 +99,23 @@ namespace Zorbo.Collections
             return false;
         }
 
-        public virtual bool Contains(T item) { lock (SyncRoot) return m_list.Contains(item); }
+        public virtual bool Contains(T item) {
+            lock (SyncRoot)
+                return m_list.Contains(item);
+        }
 
+        public virtual bool Contains(Predicate<T> match) {
+            return IndexOf(match) > -1;
+        }
 
         int IList.Add(object value) {
             lock (SyncRoot) {
                 if (value is T item) {
                     m_list.Add(item);
                     OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
+                    return Count - 1;
                 }
-                return Count;
+                return -1;
             }
         }
 
@@ -102,7 +128,7 @@ namespace Zorbo.Collections
 
         public virtual bool AddIfUnique(T item) {
             lock (SyncRoot) {
-                if (m_list.Where(s => s.Equals(item)).Any())
+                if (m_list.Where(s => Equals(s, item)).Any())
                     return false;
                 m_list.Add(item);
                 OnCollectionChanged(NotifyCollectionChangedAction.Add, item);
@@ -152,15 +178,17 @@ namespace Zorbo.Collections
         }
 
         public virtual bool Remove(Predicate<T> match) {
-            T item;
+            T item = default;
             lock (SyncRoot) {
-                for (int i = m_list.Count - 1; i >= 0; i--) {
+                int index = -1;
+                for (int i = 0; i < m_list.Count; i++) {
                     item = m_list[i];
-                    if (match(item)) {
-                        m_list.RemoveAt(i);
-                        OnCollectionChanged(NotifyCollectionChangedAction.Remove, item, i);
-                        return true;
-                    }
+                    if (match(item)) { index = i; break; }
+                }
+                if (index > -1) {
+                    m_list.RemoveAt(index);
+                    OnCollectionChanged(NotifyCollectionChangedAction.Remove, item, index);
+                    return true;
                 }
             }
             return false;
@@ -236,16 +264,15 @@ namespace Zorbo.Collections
             lock (SyncRoot) m_list.Sort(comparison);
         }
 
-        public virtual IEnumerator<T> GetEnumerator() {
-            lock (SyncRoot) {
-                if (snapshot)
-                    return new SnapshotEnumerator<T>(m_list);
-                else
-                    return m_list.GetEnumerator();
-            }
+        IEnumerator IEnumerable.GetEnumerator() {
+            return GetEnumerator(UseSnapshotEnumerator);
         }
 
-        IEnumerator IEnumerable.GetEnumerator() {
+        public virtual IEnumerator<T> GetEnumerator() {
+            return GetEnumerator(UseSnapshotEnumerator);
+        }
+
+        public virtual IEnumerator<T> GetEnumerator(bool snapshot) {
             lock (SyncRoot) {
                 if (snapshot)
                     return new SnapshotEnumerator<T>(m_list);

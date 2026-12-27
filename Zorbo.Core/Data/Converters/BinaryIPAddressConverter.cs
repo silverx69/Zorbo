@@ -12,7 +12,7 @@ namespace Zorbo.Data.Converters
         }
 
         public override async Task<IPAddress> ReadAsync(ZBinaryReader reader, CancellationToken cancellationToken = default) {
-            int length = reader.Read7BitEncodedInt();
+            int length = await reader.Read7BitEncodedIntAsync(cancellationToken);
             if (length == 0) return null;
 
             return new IPAddress(await reader.ReadBytesAsync(length, cancellationToken));
@@ -30,10 +30,10 @@ namespace Zorbo.Data.Converters
 
         public override async Task WriteAsync(ZBinaryWriter writer, IPAddress value, CancellationToken cancellationToken = default) {
             if (value is null)
-                writer.Write7BitEncodedInt(0);
+                await writer.Write7BitEncodedIntAsync(0, cancellationToken);
             else {
                 byte[] b = value.GetAddressBytes();
-                writer.Write7BitEncodedInt(b.Length);
+                await writer.Write7BitEncodedIntAsync(b.Length, cancellationToken);
                 await writer.WriteAsync(b, cancellationToken);
             }
         }

@@ -23,7 +23,7 @@ namespace Zorbo.Chat
 
     public static class Hashlinks
     {
-        static readonly byte[] PREFIX = new byte[20];
+        const int BVAL = 24567;
 
         public static Hashlink<T> DecodeHash<T>(string hashlink, params BinaryConverter[] converters) where T : new() {
             ArgumentException.ThrowIfNullOrWhiteSpace(hashlink, nameof(hashlink));
@@ -44,7 +44,7 @@ namespace Zorbo.Chat
 
         public static Hashlink<T> Read<T>(ZBinaryReader reader, params BinaryConverter[] converters) where T : new() {
             ArgumentNullException.ThrowIfNull(reader, nameof(reader));
-            byte[] data = D67(reader.ToArray(), 24567);
+            byte[] data = SimpleCiphers.D67(reader.ToArray(), BVAL);
 
             using var reader2 = new ZBinaryReader();
             Zlib.Decompress(reader2.BaseStream, data);
@@ -95,24 +95,7 @@ namespace Zorbo.Chat
             writer2.Position = 0;
             writer2.BaseStream.Compress();
             
-            writer.Write(E67(writer2.ToArray(), 24567));
-        }
-
-        private static byte[] D67(byte[] data, int b) {
-            for (int i = 0; i < data.Length; i++) {
-                byte curr = data[i];
-                data[i] = (byte)((curr ^ (b >> 8)) & 255);
-                b = ((b + curr) * 23219 + 36126) & 65535;
-            }
-            return data;
-        }
-
-        private static byte[] E67(byte[] data, int b) {
-            for (int i = 0; i < data.Length; i++) {
-                data[i] = (byte)((data[i] ^ (b >> 8)) & 255);
-                b = ((data[i] + b) * 23219 + 36126) & 65535;
-            }
-            return data;
+            writer.Write(SimpleCiphers.E67(writer2.ToArray(), BVAL));
         }
     }
 }
