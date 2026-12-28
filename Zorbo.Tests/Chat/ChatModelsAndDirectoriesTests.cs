@@ -1,5 +1,5 @@
-using System.Net;
 using Microsoft.Extensions.DependencyInjection;
+using System.Net;
 using Zorbo.Chat;
 using Zorbo.Chat.Client;
 using Zorbo.Chat.Messages;

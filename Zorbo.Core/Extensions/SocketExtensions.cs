@@ -17,7 +17,7 @@ namespace Zorbo
 
         public static void Destroy(this Socket socket) {
             try {
-                socket?.Close(30);
+                socket?.Close(10);
                 socket?.Dispose();
             }
             catch { }

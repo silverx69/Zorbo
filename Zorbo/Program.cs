@@ -396,58 +396,58 @@ namespace Zorbo
             ArrayPool<byte>.Shared.Return(buffer);
         }
 
-        static async void TestZorboSocketToZorboSocket() {
+static async void TestZorboSocketToZorboSocket() {
 
-            // start client as zorbosocket
-            var client = new ZorboSocket();
+    // start client as zorbosocket
+    var client = new ZorboSocket();
             
-            // start client as clientwebsocket (browser compatible)
-            //var client = new ZorboWebClient();
+    // start client as clientwebsocket (browser compatible)
+    //var client = new ZorboWebClient();
 
-            //client.Connected += Client_Connected;
-            //client.Rejected += Client_Rejected;
-            //client.Received += Client_Received;
-            client.Exception += Client_Exception;
-            //client.Disconnected += Client_Disconnected;
+    //client.Connected += Client_Connected;
+    //client.Rejected += Client_Rejected;
+    //client.Received += Client_Received;
+    client.Exception += Client_Exception;
+    //client.Disconnected += Client_Disconnected;
 
-            // accept self-signed certificates
-            client.CertificateCallback = Certificates.SelfSignedValidationCallback;
+    // accept self-signed certificates
+    client.CertificateCallback = Certificates.SelfSignedValidationCallback;
             
-            int count = -1;
-            while (++count < 20) {
-                // connect as a websocket
-                await client.ConnectAsync(new Uri($"tcps://[::1]:{listener.LocalEndPoint.Port}"));
+    int count = -1;
+    while (++count < 20) {
+        // connect as a websocket
+        await client.ConnectAsync(new Uri($"tcps://[::1]:{listener.LocalEndPoint.Port}"));
 
-                Console.WriteLine("ZorboSocket connected.");
+        Console.WriteLine("ZorboSocket connected.");
 
-                await client.SendAsync(OBJ1);
+        await client.SendAsync(OBJ1);
 
-                var response = client.ReceiveAsync();
-                var response2 = client.ReceiveAsync();
+        var response = client.ReceiveAsync();
+        var response2 = client.ReceiveAsync();
 
-                Debug.Assert(response != response2);
+        Debug.Assert(response != response2);
 
-                //Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
+        //Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
 
-                //await Task.Delay(1000);
-                Task.WaitAny(response, response2);
-                //Task.WaitAll(response, response2);
+        //await Task.Delay(1000);
+        Task.WaitAny(response, response2);
+        //Task.WaitAll(response, response2);
 
-                await client.DisconnectAsync();
+        await client.DisconnectAsync();
 
-                var result = await response;
-                Console.WriteLine(result == null ? "Receive interrupted." : "Receive completed.");
+        var result = await response;
+        Console.WriteLine(result == null ? "Receive interrupted." : "Receive completed.");
 
-                var result2 = await response2;
-                Console.WriteLine(result2 == null ? "Receive2 interrupted." : "Receive2 completed.");
+        var result2 = await response2;
+        Console.WriteLine(result2 == null ? "Receive2 interrupted." : "Receive2 completed.");
 
-                Console.WriteLine("ZorboSocket disconnected.");
+        Console.WriteLine("ZorboSocket disconnected.");
 
-                await Task.Delay(1000);
-            }
+        await Task.Delay(1000);
+    }
 
-            await client.DisposeAsync();
-        }
+    await client.DisposeAsync();
+}
 
         #region " Listener Event Handlers "
 

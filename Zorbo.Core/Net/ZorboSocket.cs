@@ -1,9 +1,9 @@
 ﻿using System.Buffers;
 using System.Buffers.Binary;
-using System.Linq.Expressions;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Zorbo.Data;
@@ -278,40 +278,40 @@ namespace Zorbo.Net
         }
 
         protected virtual async Task AcceptLoop() {
-            do {
-                Socket accept = null;
-                ZorboSocket client = null;
-                try {
+            Socket accept = null;
+            ZorboSocket client = null;
+            try {
+                do {
                     accept = await socket.AcceptAsync(acceptTokenSource.Token);
                     client = new ZorboSocket(this, accept);
+
                     if (IsSecureSocket) {
+                        client.Certificate = Certificate;
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10L));
                         try {
-                            client.Certificate = Certificate;
-                            await client.AuthenticateAsServer();
+                            await client.AuthenticateAsServer(cts.Token);
                         }
                         catch (Exception ex) {
-                            await OnRejected(client, ex);
+                            OnRejected(client, ex);
                             continue;
                         }
                     }
+
                     client.UpdateUri();
-                    await OnAccepted(client);
+                    OnAccepted(client);
                 }
-                catch (OperationCanceledException) {
-                    break;
-                }
-                catch (Exception ex) {
-                    if (client is not null)
-                        await client.DisposeAsync();
-
-                    else if (accept is not null)
-                        await accept.DestroyAsync();
-
-                    await OnException(ex);
-                    break;
-                }
+                while (isListening);
             }
-            while (isListening);
+            catch (OperationCanceledException) { }
+            catch (Exception ex) {
+                if (client is not null)
+                    await client.DisposeAsync();
+
+                else if (accept is not null)
+                    await accept.DestroyAsync();
+
+                OnException(ex);
+            }
         }
 
         public virtual Task<IZorboSocket> AcceptAsync() {
@@ -337,11 +337,12 @@ namespace Zorbo.Net
 
             if (IsSecureSocket) {
                 client.Certificate = Certificate;
-                await client.AuthenticateAsServer();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10L));
+                await client.AuthenticateAsServer(cts.Token);
             }
 
             client.UpdateUri();
-            await OnAccepted(client);
+            OnAccepted(client);
 
             return client;
         }
@@ -410,7 +411,6 @@ namespace Zorbo.Net
             }
         }
 
-
         public virtual Task ConnectAsync(Uri uri) {
             ArgumentNullException.ThrowIfNull(uri, nameof(uri));
 
@@ -477,7 +477,6 @@ namespace Zorbo.Net
             sessionGuid = Guid.NewGuid();
 
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(1L));
-
             try {
                 await socket.ConnectAsync(endpoint, cts.Token);
 
@@ -492,18 +491,18 @@ namespace Zorbo.Net
                     await ReadWebSocketAcceptAsync();
                 }
 
-                await OnConnected();
+                OnConnected();
             }
             catch(OperationCanceledException) {
                 var ex = new TimeoutException();
                 await CloseAsync();
-                await OnRejected(ex);
+                OnRejected(ex);
                 if (@event) return;
                 throw ex;
             }
             catch (Exception ex) {
                 await CloseAsync();
-                await OnRejected(ex);
+                OnRejected(ex);
                 if (@event) return;
                 throw;
             }
@@ -513,28 +512,42 @@ namespace Zorbo.Net
 
         #region " SSL / TLS "
 
-        protected virtual async Task AuthenticateAsServer() {
+        protected virtual async Task AuthenticateAsServer(CancellationToken cancellationToken = default) {
             if (sslStream is not null)
                 throw new InvalidOperationException("TLS has already been activated on this socket.");
 
             socket.Blocking = true;
 
+            var options = new SslServerAuthenticationOptions() {
+                ServerCertificate = Certificate,
+                ClientCertificateRequired = false,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            };
+
             sslStream = new SslStream(netStream, true);
-            await sslStream.AuthenticateAsServerAsync(Certificate);
+
+            await sslStream.AuthenticateAsServerAsync(options, cancellationToken);
         }
 
-        protected virtual async Task AuthenticateAsClient() {
+        protected virtual async Task AuthenticateAsClient(CancellationToken cancellationToken = default) {
             if (sslStream is not null)
                 throw new InvalidOperationException("TLS has already been activated on this Socket.");
 
             socket.Blocking = true;
+
+            var options = new SslClientAuthenticationOptions() {
+                TargetHost = RemoteUri.Host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+            };
 
             if (CertificateCallback is null)
                 sslStream = new SslStream(netStream, true);
             else
                 sslStream = new SslStream(netStream, true, CertificateCallback);
 
-            await sslStream.AuthenticateAsClientAsync(RemoteUri.Host);
+            await sslStream.AuthenticateAsClientAsync(options, cancellationToken);
         }
 
         #endregion
@@ -569,12 +582,14 @@ namespace Zorbo.Net
 
         public virtual void Send(object msg, EndPoint endpoint, MessageType type) {
             lock (writeLock) {
+                if (!IsConnected)
+                    throw new InvalidOperationException("Socket is not connected, or when sending UDP datagrams the socket is not bound.");
                 if (isWriting) {
                     writeQueue.Enqueue(new QueuedMessage(msg, endpoint, type));
                     return;
                 }
                 isWriting = true;
-                activeWriteTask = SendAsyncInternal(msg, endpoint, type);
+                activeWriteTask = SendAsyncInternal(msg, endpoint, type, true);
             }
         }
 
@@ -594,16 +609,18 @@ namespace Zorbo.Net
 
         public virtual Task SendAsync(object msg, EndPoint endpoint, MessageType type) {
             lock (writeLock) {
+                if (!IsConnected)
+                    throw new InvalidOperationException("Socket is not connected, or when sending UDP datagrams the socket is not bound.");
                 if (isWriting) {
                     writeQueue.Enqueue(new QueuedMessage(msg, endpoint, type));
                     return activeWriteTask;
                 }
                 isWriting = true;
-                return activeWriteTask = SendAsyncInternal(msg, endpoint, type);
+                return activeWriteTask = SendAsyncInternal(msg, endpoint, type, false);
             }
         }
 
-        protected virtual async Task SendAsyncInternal(object msg, EndPoint endpoint, MessageType type) {
+        protected virtual async Task SendAsyncInternal(object msg, EndPoint endpoint, MessageType type, bool @event) {
             try {
                 do {
                     await WriteAsync(msg, endpoint, type);
@@ -621,7 +638,11 @@ namespace Zorbo.Net
                 while (true);
             }
             catch (IOException) when (isClosing) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { 
+                OnException(ex);
+                if (@event) return;
+                throw;
+            }
         }
 
         protected virtual async Task WriteAsync(object msg, EndPoint endpoint, MessageType type) {
@@ -665,7 +686,7 @@ namespace Zorbo.Net
                 }
             }
             catch (IOException) when (isClosing) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
         }
 
         protected virtual async Task WriteDgramAsync(ZBinaryWriter writer, EndPoint endpoint) {
@@ -674,7 +695,7 @@ namespace Zorbo.Net
                 Monitor.AddOutput(await socket.SendToAsync(await writer.ToArrayAsync(), endpoint));
             }
             catch (IOException) when (isClosing) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
         }
 
         protected virtual async Task WriteFrameAsync(ZBinaryWriter writer, OpCode opCode) {
@@ -711,7 +732,7 @@ namespace Zorbo.Net
                 Monitor.AddOutput(frame.TotalSize);
             }
             catch (IOException) when (isClosing) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(frame.Payload); }
         }
 
@@ -721,8 +742,9 @@ namespace Zorbo.Net
 
         public virtual void BeginReceive() {
             lock (readLock) {
-                if (isReading)
-                    throw new InvalidOperationException("Receive loop has already been initiated.");
+                if (isReading || (activeReadTask is not null && activeReadTask.IsCompleted))
+                    throw new InvalidOperationException("A receive operation has already been initiated.");
+
                 isReading = true;
                 activeReadTask = ReceiveLoop();
             }
@@ -784,22 +806,22 @@ namespace Zorbo.Net
 
                     var messageResult = await Converter.ReadAsync(reader, incomingMsgType);
 
-                    await OnMessageReceived(messageResult, result.RemoteEndPoint);
+                    OnMessageReceived(messageResult, result.RemoteEndPoint);
 
                     return messageResult;
                 }
                 while (true);
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
 
             return null;
         }
 
         protected virtual async Task<MessageResult> ReadFromStreamAsync() {
-            using var reader = new ZBinaryReader(GetSocketStream(), true);
             try {
+                using var reader = new ZBinaryReader(GetSocketStream(), true);
                 do {
                     var result = await ReadMessageAsync(reader);
                     if (result is null)
@@ -820,14 +842,14 @@ namespace Zorbo.Net
                             continue;
                     }
 
-                    await OnMessageReceived(result, RemoteEndPoint);
+                    OnMessageReceived(result, RemoteEndPoint);
 
                     return result;
                 }
                 while (true);
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
             return null;
         }
 
@@ -957,7 +979,7 @@ namespace Zorbo.Net
                 while (true);
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
             return null;
         }
 
@@ -1005,7 +1027,7 @@ namespace Zorbo.Net
                 while (true);
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { await OnException(ex); }
+            catch (Exception ex) { OnException(ex); }
             return null;
         }
 
@@ -1057,7 +1079,7 @@ namespace Zorbo.Net
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
                 }
             }
-            await OnHttpRequestReceived(content, request);
+            OnHttpRequestReceived(content, request);
         }
 
         protected virtual async Task ReadWebSocketUpgradeAsync(ZBinaryReader reader, RequestMetadata request) {
@@ -1154,39 +1176,39 @@ namespace Zorbo.Net
 
         #region " Event Emitters "
 
-        protected virtual async Task OnAccepted(ZorboSocket client) {
+        protected virtual async void OnAccepted(ZorboSocket client) {
             await (Accepted?.Invoke(this, new(client)) ?? Task.CompletedTask);
         }
 
         // Client-side rejected (Connect failed)
-        protected virtual async Task OnRejected(Exception ex) { 
+        protected virtual async void OnRejected(Exception ex) { 
             await (Rejected?.Invoke(this, new(this, ex)) ?? Task.CompletedTask);
         }
 
         // Server-side rejected (Accept / Authenticate failed)
-        protected virtual async Task OnRejected(ZorboSocket client, Exception ex) {
+        protected virtual async void OnRejected(ZorboSocket client, Exception ex) {
             await client.DisposeAsync();
             await (Rejected?.Invoke(this, new(client, ex)) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnConnected() {
+        protected virtual async void OnConnected() {
             await (Connected?.Invoke(this, EventArgs.Empty) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnControlReceived(object message) {
+        protected virtual async void OnControlReceived(object message) {
             await (Received?.Invoke(this, new(0, message, MessageType.Binary)) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnMessageReceived(MessageResult result, EndPoint remoteEp) {
+        protected virtual async void OnMessageReceived(MessageResult result, EndPoint remoteEp) {
             await (Received?.Invoke(this, new(result.Id, result.Message, incomingMsgType, remoteEp)) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnHttpRequestReceived(ZBinaryReader content, RequestMetadata request) {
+        protected virtual async void OnHttpRequestReceived(ZBinaryReader content, RequestMetadata request) {
             content.Position = 0;
             await (HttpRequest?.Invoke(this, new(request, content)) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnException(Exception ex, bool close = true) {
+        protected virtual async void OnException(Exception ex, bool close = true) {
             if (close && !isClosing) {
                 if (ex is ZorboSocketException zex)
                     Disconnect(zex.CloseStatus);
@@ -1196,7 +1218,7 @@ namespace Zorbo.Net
             await (Exception?.Invoke(this, new(ex)) ?? Task.CompletedTask);
         }
 
-        protected virtual async Task OnDisconnected(CloseStatus status) {
+        protected virtual async void OnDisconnected(CloseStatus status) {
             await (Disconnected?.Invoke(this, new(status)) ?? Task.CompletedTask);
         }
 
@@ -1232,9 +1254,9 @@ namespace Zorbo.Net
                 handshake == Handshake.Finished &&
                 status != CloseStatus.EndpointUnavailable) {
 
+                Send(new Close(status));
                 isClosing = true;
-                await SendAsync(new Close(status));
-
+                
                 if (!peerRequested) {
                     // attempt to wait for a close response
                     try {
@@ -1260,7 +1282,7 @@ namespace Zorbo.Net
                 }
             }
             await CloseAsync();
-            await OnDisconnected(status);
+            OnDisconnected(status);
         }
 
         #endregion
@@ -1276,9 +1298,12 @@ namespace Zorbo.Net
             isListening = false;
             isReading = false;
 
+            var timeout = TimeSpan.FromMilliseconds(300);
+
             if (activeWriteTask is not null && !activeWriteTask.IsCompleted)
-                await activeWriteTask;
-            
+                try { await activeWriteTask.WaitAsync(timeout); }
+                catch { }
+
             if (acceptTokenSource is not null)
                 await acceptTokenSource.CancelAsync();
 
@@ -1286,10 +1311,8 @@ namespace Zorbo.Net
                 await readTokenSource.CancelAsync();
 
             if (activeReadTask is not null && !activeReadTask.IsCompleted)
-                try {
-                    await activeReadTask.WaitAsync(TimeSpan.FromMilliseconds(300));
-                }
-                catch (TimeoutException) { }
+                try { await activeReadTask.WaitAsync(timeout); }
+                catch { }
 
             if (socket is not null) {
                 await socket.DestroyAsync();
