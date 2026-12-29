@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.ComponentModel.DataAnnotations;
 using System.Net;
+using System.Security.Cryptography;
 using Zorbo.Chat.Messages;
 using Zorbo.Net;
 using Zorbo.Net.Messages;
@@ -9,7 +10,6 @@ namespace Zorbo.Chat.Server
 {
     public class ChatClient : IDisposable, IAsyncDisposable
     {
-
         public bool IsLocalHost {
             get;
             internal set;
@@ -34,11 +34,6 @@ namespace Zorbo.Chat.Server
             internal set;
         }
 
-        internal UploadStream Upload {
-            get;
-            private set;
-        }
-
         public IPEndPoint LocalEndPoint {
             get { return Socket?.LocalEndPoint; }
         }
@@ -57,12 +52,19 @@ namespace Zorbo.Chat.Server
             internal set;
         }
 
+        internal UploadStream Upload {
+            get;
+            private set;
+        }
+
         internal class UploadStream : IDisposable, IAsyncDisposable
         {
+            MemoryStream stream;
+
             public bool IsComplete {
                 get {
-                    if (Stream is null) return true;
-                    return Stream.Length >= FileSize;
+                    if (stream is null) return true;
+                    return stream.Length >= FileSize;
                 }
             }
 
@@ -78,31 +80,47 @@ namespace Zorbo.Chat.Server
 
             public string FileHash { get; private set; }
 
-            public MemoryStream Stream { get; private set; }
-
             public DateTime LastWrite { get; private set; }
 
-
-            public UploadStream(ClientShareStart share) {
+            internal UploadStream(ClientShareStart share) {
                 ArgumentNullException.ThrowIfNull(share, nameof(share));
                 Token = share.Token;
                 MimeType = share.MimeType;
                 FileSize = share.FileSize;
                 FileHash = share.FileHash;
-                Stream = new MemoryStream();
-                LastWrite = DateTime.MinValue;
+                stream = new MemoryStream();
+                LastWrite = DateTime.Now;
+            }
+
+            public Task WriteAsync(byte[] buffer, int index, int count) {
+                return WriteAsync(buffer.AsMemory(index, count));
+            }
+
+            public async Task WriteAsync(ReadOnlyMemory<byte> memory) {
+                LastWrite = DateTime.Now;
+                await stream.WriteAsync(memory);
+            }
+
+            public async Task<string> HashAsync() {
+                stream.Position = 0;
+                return Convert.ToBase64String(await SHA256.HashDataAsync(stream));
+            }
+
+            public async Task CopyToAsync(Stream output) {
+                stream.Position = 0;
+                await stream.CopyToAsync(output);
             }
 
             public void Dispose() {
-                Stream?.Dispose();
-                Stream = null;
+                stream?.Dispose();
+                stream = null;
                 GC.SuppressFinalize(this);
             }
 
             public async ValueTask DisposeAsync() {
-                if (Stream is not null) {
-                    await Stream.DisposeAsync();
-                    Stream = null;
+                if (stream is not null) {
+                    await stream.DisposeAsync();
+                    stream = null;
                 }
                 GC.SuppressFinalize(this);
             }
@@ -118,12 +136,6 @@ namespace Zorbo.Chat.Server
             LastUpdate = LastHeartbeat = DateTime.Now;
         }
 
-        public void CheckUpdate() {
-            if (Upload != null && Upload.IsExpired) {
-                Upload.Dispose();
-                Upload = null;
-            }
-        }
 
         public async Task CreateUpload(ClientShareStart share) {
             if (Upload is not null)
@@ -131,7 +143,12 @@ namespace Zorbo.Chat.Server
             Upload = new UploadStream(share);
         }
 
-        public async Task DisposeUpload() {
+        public void DisposeUpload() {
+            Upload?.Dispose();
+            Upload = null;
+        }
+
+        public async Task DisposeUploadAsync() {
             if (Upload is not null) {
                 await Upload.DisposeAsync();
                 Upload = null;

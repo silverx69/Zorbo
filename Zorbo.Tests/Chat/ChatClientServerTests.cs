@@ -340,6 +340,8 @@ namespace Zorbo.Tests.Chat
                     case MessageId.SERVER_SHARE_ACCEPT:
                         lock (accepts) accepts.Dequeue().TrySetResult(e.MessageAs<ServerShareAccept>());
                         break;
+                    case MessageId.SERVER_SHARE_ERROR:
+                        break;
                     case MessageId.SERVER_SHARE_FILE:
                         lock (shares) shares.Dequeue().TrySetResult(e.MessageAs<ServerShareFile>());
                         break;

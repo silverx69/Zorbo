@@ -29,6 +29,29 @@ namespace Zorbo.Chat.Messages
         }
     }
 
+    public enum ShareError : byte
+    { 
+        Expired,
+        InvalidToken,
+        InvalidHash
+    }
+
+    [ChatMessage(MessageId.SERVER_SHARE_ERROR)]
+    public class ServerShareError
+    {
+        [GuidNotEmpty]
+        public Guid Token { get; set; }
+
+        public ShareError Error { get; set; }
+
+        public ServerShareError() { }
+
+        public ServerShareError(Guid token, ShareError error) {
+            Token = token;
+            Error = error;
+        }
+    }
+
     [ChatMessage(MessageId.SERVER_SHARE_FILE)]
     public class ServerShareFile
     {

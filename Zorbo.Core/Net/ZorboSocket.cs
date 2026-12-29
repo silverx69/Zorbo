@@ -26,8 +26,8 @@ namespace Zorbo.Net
         volatile bool isReading;
         volatile bool isWriting;
         volatile bool isClosing;
-        
-        readonly bool upgradeRequired;
+
+        volatile bool noMaskEnabled;
         volatile bool continueMessage;
 
         SslStream sslStream;
@@ -114,7 +114,7 @@ namespace Zorbo.Net
         /// True to propagate Ping/Pong messages through the Received event handler; otherwise false.
         /// Default value is false. Event handlers do not need to respond to Ping messages; the socket responds automatically.
         /// </summary>
-        public bool ReceiveControlMessages { get; set; }
+        public bool ReadControlMessages { get; set; }
 
         
         public IMonitor Monitor {
@@ -198,23 +198,24 @@ namespace Zorbo.Net
         protected ZorboSocket(ZorboSocket listener, Socket socket) {
             ArgumentNullException.ThrowIfNull(socket, nameof(socket));
             this.socket = socket;
-            this.sessionGuid = Guid.NewGuid();
             this.Monitor = new IOMonitor(true);
+            this.Converter = listener.Converter;
+            this.sessionGuid = Guid.NewGuid();
+            
             this.isClient = false;
             this.writeQueue = [];
-            this.readTokenSource = new CancellationTokenSource();
-            this.disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
             this.netStream = new NetworkStream(socket, false);
             this.messageStream = new MemoryStream();
-            this.Converter = listener.Converter;
+            this.readTokenSource = new CancellationTokenSource();
+            this.disconnectTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            
             this.IsWebSocket = listener.IsWebSocket;
-            this.upgradeRequired = listener.IsWebSocket;
             this.IsSecureSocket = listener.IsSecureSocket;
+            this.AllowHTTPRequests = listener.AllowHTTPRequests;
+            this.ReadControlMessages = listener.ReadControlMessages;
             this.BufferSize = listener.BufferSize;
             this.FragmentSize = listener.FragmentSize;
             this.MaxMessageSize = listener.MaxMessageSize;
-            this.AllowHTTPRequests = listener.AllowHTTPRequests;
-            this.ReceiveControlMessages = listener.ReceiveControlMessages;
             this.MaxRequestHeaderSize = listener.MaxRequestHeaderSize;
             this.MaxRequestContentSize = listener.MaxRequestContentSize;
         }
@@ -299,6 +300,8 @@ namespace Zorbo.Net
 
                     client.UpdateUri();
                     OnAccepted(client);
+
+                    client = null;
                 }
                 while (isListening);
             }
@@ -473,6 +476,7 @@ namespace Zorbo.Net
 
         protected virtual async Task ConnectAsyncInternal(EndPoint endpoint, bool @event) {
             CreateSocket();
+
             handshake = Handshake.Initial;
             sessionGuid = Guid.NewGuid();
 
@@ -487,9 +491,10 @@ namespace Zorbo.Net
                     await AuthenticateAsClient();
 
                 if (IsWebSocket) {
-                    await SendWebSocketUpgrade();
+                    await SendWebSocketUpgrade([new("Sec-WebSocket-Extensions", "no-masking")]);
                     await ReadWebSocketAcceptAsync();
                 }
+                else noMaskEnabled = true;
 
                 OnConnected();
             }
@@ -701,7 +706,7 @@ namespace Zorbo.Net
         protected virtual async Task WriteFrameAsync(ZBinaryWriter writer, OpCode opCode) {
             var frame = new Frame() {
                 OpCode = opCode,
-                IsMasked = isClient,
+                IsMasked = isClient && !noMaskEnabled,
                 Payload = ArrayPool<byte>.Shared.Rent(FragmentSize)
             };
             try {
@@ -742,8 +747,11 @@ namespace Zorbo.Net
 
         public virtual void BeginReceive() {
             lock (readLock) {
-                if (isReading || (activeReadTask is not null && activeReadTask.IsCompleted))
-                    throw new InvalidOperationException("A receive operation has already been initiated.");
+                if (isReading)
+                    throw new InvalidOperationException("Receive loop has already been initiated.");
+
+                if (activeReadTask is not null && activeReadTask.IsCompleted)
+                    throw new InvalidOperationException("An asynchronous receive operation is already in progress.");
 
                 isReading = true;
                 activeReadTask = ReceiveLoop();
@@ -838,7 +846,7 @@ namespace Zorbo.Net
                         if (result.Message is Ping ping)
                             Send((Pong)ping.Data);
 
-                        if (!ReceiveControlMessages) 
+                        if (!ReadControlMessages) 
                             continue;
                     }
 
@@ -862,7 +870,7 @@ namespace Zorbo.Net
 
                     // isClient is false when the listener created the socket
                     // so if !isClient then incoming data should be masked
-                    if (!isClient && !frame.IsMasked) {
+                    if (!isClient && !noMaskEnabled && !frame.IsMasked) {
                         Disconnect(CloseStatus.ProtocolError);
                         return null;
                     }
@@ -1012,16 +1020,18 @@ namespace Zorbo.Net
                                     break;
                             }
                         }
-                        if (upgradeRequired) {
-                            // true if the listener is websocket only and a peer sends data before an upgrade
+
+                        if (IsWebSocket) {
                             Disconnect(CloseStatus.PolicyViolation);
                             return null;
                         }
+
+                        // tcp
+                        noMaskEnabled = true;
                     }
 
-                    // if we fall through from http request, assume it's a TCP socket
                     handshake = Handshake.Finished;
-
+                    
                     return await FrameReader.ReadHeaderAsync(firstTwoBytes, reader);
                 }
                 while (true);
@@ -1083,10 +1093,9 @@ namespace Zorbo.Net
         }
 
         protected virtual async Task ReadWebSocketUpgradeAsync(ZBinaryReader reader, RequestMetadata request) {
-
             if (!request.Headers.TryGetValue("SEC-WEBSOCKET-KEY", out string key) ||
                 !request.Headers.TryGetValue("SEC-WEBSOCKET-VERSION", out string version) || version != "13") {
-                await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.Unauthorized));
+                await SendAsync((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.BadRequest));
                 throw new ZorboSocketException(CloseStatus.ProtocolError, "Invalid WebSocket upgrade request.");
             }
 
@@ -1103,20 +1112,23 @@ namespace Zorbo.Net
             IsWebSocket = true;
             handshake = Handshake.Finished;
 
-            KeyValuePair<string, string>[] extra_headers;
+            Dictionary<string, string> extra_headers = [];
 
-            if (!request.Headers.TryGetValue("ORIGIN", out string origin))
-                extra_headers = [];
-            else {
-                extra_headers = [
-                    new("Access-Control-Allow-Origin", origin),
-                    new("Access-Control-Allow-Credentials", "true"),
-                    new("Access-Control-Allow-Headers", "content-type")
-                ];
+            if (request.Headers.TryGetValue("ORIGIN", out string origin)) {
+                extra_headers.Add("Access-Control-Allow-Origin", origin);
+                extra_headers.Add("Access-Control-Allow-Credentials", "true");
+                extra_headers.Add("Access-Control-Allow-Headers", "content-type");
+            }
+
+            if (request.Headers.TryGetValue("SEC-WEBSOCKET-EXTENSIONS", out string ext)) {
+                if (ext.Contains("no-masking", StringComparison.OrdinalIgnoreCase)) {
+                    noMaskEnabled = true;
+                    extra_headers.Add("Sec-WebSocket-Extensions", "no-masking");
+                }
             }
 
             UpdateUri();
-            await SendWebSocketAccept(extra_headers);
+            await SendWebSocketAccept([.. extra_headers]);
         }
 
         // This is called from ConnectAsyncInternal()
@@ -1129,14 +1141,20 @@ namespace Zorbo.Net
             string headers = sb.ToString();
             Monitor.AddInput(reader.Encoding.GetByteCount(headers));
 
-            if (!IsValidWebSocketAccept(headers))
+            var response = HttpHelper.ParseResponseHeaders(headers);
+
+            if (!IsValidWebSocketAccept(response))
                 throw new ZorboSocketException(CloseStatus.ProtocolError, "Invalid WebSocket upgrade response.");
 
             handshake = Handshake.Finished;
+
+            if (response.Headers.TryGetValue("SEC-WEBSOCKET-EXTENSIONS", out string ext)) {
+                if (ext.Contains("no-masking", StringComparison.OrdinalIgnoreCase))
+                    noMaskEnabled = true;
+            }
         }
 
-        protected virtual bool IsValidWebSocketAccept(string headers) {
-            var response = HttpHelper.ParseResponseHeaders(headers);
+        protected virtual bool IsValidWebSocketAccept(ResponseMetadata response) {
             if (response.Protocol.StartsWith("HTTP") &&
                 response.Code == HttpStatusCode.SwitchingProtocols &&
                 response.Headers.TryGetValue("UPGRADE", out string upgrade) &&
@@ -1195,12 +1213,12 @@ namespace Zorbo.Net
             await (Connected?.Invoke(this, EventArgs.Empty) ?? Task.CompletedTask);
         }
 
-        protected virtual async void OnControlReceived(object message) {
-            await (Received?.Invoke(this, new(0, message, MessageType.Binary)) ?? Task.CompletedTask);
-        }
-
         protected virtual async void OnMessageReceived(MessageResult result, EndPoint remoteEp) {
             await (Received?.Invoke(this, new(result.Id, result.Message, incomingMsgType, remoteEp)) ?? Task.CompletedTask);
+        }
+
+        protected virtual async void OnControlReceived(object message) {
+            await (Received?.Invoke(this, new(0, message, MessageType.Binary, RemoteEndPoint)) ?? Task.CompletedTask);
         }
 
         protected virtual async void OnHttpRequestReceived(ZBinaryReader content, RequestMetadata request) {
@@ -1269,16 +1287,12 @@ namespace Zorbo.Net
                             if (activeReadTask is not null && !activeReadTask.IsCompleted)
                                 await activeReadTask.WaitAsync(timeout);
 
-                            var stream = GetSocketStream();
-                            if (stream is not null) {
-                                // it doesn't matter what the peer sends at this point
-                                // if they sent anything other than a close frame, we'd close anyway
-                                using var reader = new ZBinaryReader(stream, true);
-                                await ReadMessageAsync(reader).WaitAsync(timeout);
-                            }
+                            using var reader = new ZBinaryReader(GetSocketStream(), true);
+                            await ReadMessageAsync(reader).WaitAsync(timeout);
                         }
                     }
                     catch (TimeoutException) { }
+                    catch (ObjectDisposedException) { }
                 }
             }
             await CloseAsync();
@@ -1297,6 +1311,7 @@ namespace Zorbo.Net
             isClosing = true;
             isListening = false;
             isReading = false;
+            noMaskEnabled = false;
 
             var timeout = TimeSpan.FromMilliseconds(300);
 

@@ -1,5 +1,4 @@
-﻿using Zorbo.Chat;
-using Zorbo.Chat.Converters;
+﻿using Zorbo.Chat.Converters;
 using Zorbo.Chat.Messages;
 
 namespace Zorbo.UI.Client.Shared.Services

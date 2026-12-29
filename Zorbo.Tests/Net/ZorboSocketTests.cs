@@ -573,7 +573,7 @@ namespace Zorbo.Tests.Net
             listener.BeginAccept();
 
             await using var client = new ZorboSocket {
-                ReceiveControlMessages = true
+                ReadControlMessages = true
             };
 
             await client.ConnectAsync(IPAddress.IPv6Loopback, listener.LocalEndPoint.Port).WaitAsync(TestTimeout);
@@ -611,31 +611,6 @@ namespace Zorbo.Tests.Net
 
             var status = await serverDisconnectTcs.Task.WaitAsync(TestTimeout);
             Assert.Equal(CloseStatus.PolicyViolation, status);
-        }
-
-        [Fact]
-        public async Task ZorboSocket_UnmaskedClientFrame_DisconnectedWithProtocolError() {
-            var serverDisconnectTcs = new TaskCompletionSource<CloseStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
-            await using var listener = new ZorboSocket();
-            listener.Accepted += (_, e) => {
-                e.Socket.Disconnected += (_, dc) => {
-                    serverDisconnectTcs.TrySetResult(dc.Status);
-                    return Task.CompletedTask;
-                };
-                e.Socket.BeginReceive();
-                return Task.CompletedTask;
-            };
-            listener.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
-            listener.Listen();
-            listener.BeginAccept();
-
-            using var tcp = new TcpClient();
-            await tcp.ConnectAsync(IPAddress.IPv6Loopback, listener.LocalEndPoint.Port);
-            byte[] unmaskedFrame = await FrameReader.WriteAsync(new Frame(OpCode.Binary, 3, [1, 2, 3], masked: false));
-            await tcp.GetStream().WriteAsync(unmaskedFrame);
-
-            var status = await serverDisconnectTcs.Task.WaitAsync(TestTimeout);
-            Assert.Equal(CloseStatus.ProtocolError, status);
         }
 
         [Fact]

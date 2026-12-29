@@ -2,6 +2,7 @@ using System.Text;
 using Zorbo.Chat;
 using Zorbo.Chat.Converters;
 using Zorbo.Chat.Messages;
+using Zorbo.Compression;
 using Zorbo.Data;
 
 namespace Zorbo.Tests.Chat
@@ -28,17 +29,6 @@ namespace Zorbo.Tests.Chat
             using var outStream = new MemoryStream();
             Zlib.Decompress(outStream, compStream);
             Assert.Equal(original, outStream.ToArray());
-
-            // In-place extension method overload
-            using var inPlace = new MemoryStream();
-            inPlace.Write(original);
-            inPlace.Position = 0;
-            inPlace.Compress();
-            Assert.True(inPlace.Length < original.Length);
-
-            inPlace.Position = 0;
-            inPlace.Decompress();
-            Assert.Equal(original, inPlace.ToArray());
         }
 
         [Fact]
@@ -51,29 +41,9 @@ namespace Zorbo.Tests.Chat
             byte[] decompressed = await Zlib.DecompressAsync(compressed);
             Assert.Equal(original, decompressed);
 
-            // In-place async extension
-            using var inPlace = new MemoryStream();
-            await inPlace.WriteAsync(original);
-            inPlace.Position = 0;
-            await inPlace.CompressAsync();
-
-            inPlace.Position = 0;
-            await inPlace.DecompressAsync();
-            Assert.Equal(original, inPlace.ToArray());
-
             // Empty payload
             byte[] emptyComp = await Zlib.CompressAsync([]);
             Assert.Empty(await Zlib.DecompressAsync(emptyComp));
-        }
-
-        [Fact]
-        public async Task Zlib_InPlace_ReadOnlyStream_ThrowsInvalidOperationException() {
-            using var readOnly = new MemoryStream([1, 2, 3], writable: false);
-
-            Assert.Throws<InvalidOperationException>(() => readOnly.Compress());
-            Assert.Throws<InvalidOperationException>(() => readOnly.Decompress());
-            await Assert.ThrowsAsync<InvalidOperationException>(async () => await readOnly.CompressAsync());
-            await Assert.ThrowsAsync<InvalidOperationException>(async () => await readOnly.DecompressAsync());
         }
 
         [Fact]

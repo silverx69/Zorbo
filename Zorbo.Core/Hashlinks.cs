@@ -1,6 +1,7 @@
-﻿using Zorbo.Data;
+﻿using Zorbo.Compression;
+using Zorbo.Data;
 
-namespace Zorbo.Chat
+namespace Zorbo
 {
     public enum HashlinkType : byte
     {
@@ -93,9 +94,13 @@ namespace Zorbo.Chat
             BinarySerializer.Serialize(writer2, hashlink.Data, converters);
 
             writer2.Position = 0;
-            writer2.BaseStream.Compress();
-            
-            writer.Write(SimpleCiphers.E67(writer2.ToArray(), BVAL));
+
+            using var stream2 = new MemoryStream();
+            Zlib.Compress(stream2, writer2.BaseStream);
+
+            stream2.Position = 0;
+
+            writer.Write(SimpleCiphers.E67(stream2.ToArray(), BVAL));
         }
     }
 }

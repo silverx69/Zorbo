@@ -2,8 +2,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using System.Buffers;
+using System.IO.Compression;
+using System.IO.Pipes;
 using System.Net;
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Zorbo.Chat.Messages;
 using Zorbo.Chat.Server.Database;
@@ -173,11 +174,11 @@ namespace Zorbo.Chat.Server
 
         private void CreateListener() {
             timer = new Timer(UpdateTimer, null, 5000, 5000);
-            
+
             listener = new ZorboSocket();
             
             listener.IsSecureSocket = true;
-            listener.ReceiveControlMessages = true;
+            listener.ReadControlMessages = true;
             listener.Certificate = GenerateCertificate();
 
             listener.Accepted += this.OnListenerAccepted;
@@ -203,11 +204,15 @@ namespace Zorbo.Chat.Server
             foreach(var client in clientsRO) {
                 if (now.Subtract(client.LastUpdate).TotalMinutes >= 5d) {
                     client.Disconnect(CloseStatus.PolicyViolation);
+                    continue;
                 }
-                else if (now.Subtract(client.LastHeartbeat).TotalSeconds >= 30d) {
+                if (now.Subtract(client.LastHeartbeat).TotalSeconds >= 30d) {
                     client.LastHeartbeat = now;
                     client.SendHearbeat(now);
+                    continue;
                 }
+                if (client.Upload is not null && client.Upload.IsExpired)
+                    client.DisposeUpload();
             }
         }
 
@@ -217,6 +222,7 @@ namespace Zorbo.Chat.Server
                 timer.Dispose();
                 timer = null;
             }
+
             if (listener is not null) { 
                 listener.Dispose();
                 listener = null;
@@ -261,7 +267,6 @@ namespace Zorbo.Chat.Server
         // temporary-ish
         // if the server name or public address changes this needs to be updated
         private X509Certificate2 GenerateCertificate() {
-
             if (string.IsNullOrEmpty(Settings.Certificate.Filename))
                 Settings.Certificate.Filename = "server.pfx";
 
@@ -322,9 +327,6 @@ namespace Zorbo.Chat.Server
         #region " Pending Connections "
 
         private async Task OnPendingReceived(IZorboSocket sender, ReceivedEventArgs e) {
-            if (e.Message is ControlMessage)
-                return;
-
             // must be a login message of some type
             if (e.Message is not ClientProfile login) {
                 sender.Disconnect(CloseStatus.PolicyViolation);
@@ -372,14 +374,25 @@ namespace Zorbo.Chat.Server
                         return;
                     }
 
+                    var headers = new Dictionary<string, string> {
+                        { "Content-Type", contentType },
+                        { "Cache-Control", "max-age=2592000, immutable" }
+                    };
+                    /*
+                    bool gzip = false;
+
+                    if (e.Headers.TryGetValue("ACCEPT-ENCODING", out string encoding)) {
+                        if (encoding.Contains("gzip")) {
+                            gzip = true;
+                            headers.Add("Content-Encoding", "gzip");
+                        }
+                    }
+                    */
                     using var stream = new FileStream(
                         finfo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, sender.FragmentSize, true);
 
-                    sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.OK, extra_headers: [ 
-                            new("Content-Type", contentType),
-                            new("Content-Length", stream.Length.ToString()),
-                            new("Cache-Control", "max-age=2592000, immutable")
-                        ]));
+                    headers.Add("Content-Length", stream.Length.ToString());
+                    sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.OK, extra_headers: [.. headers]));
 
                     if (e.Method == "GET") {
                         byte[] buffer = ArrayPool<byte>.Shared.Rent(sender.FragmentSize);
@@ -471,8 +484,10 @@ namespace Zorbo.Chat.Server
         private async Task OnClientReceived(ChatClient sender, ClientReceivedEventArgs e) {
             sender.LastUpdate = DateTime.Now;
 
-            if (e.Message is ControlMessage)
+            if (e.Message is ControlMessage) {
+                //OnClientControlMessage(sender, e);
                 return;
+            }
 
             switch (e.MessageId) {
                 case MessageId.CLIENT_ADMIN:
@@ -595,61 +610,65 @@ namespace Zorbo.Chat.Server
                 case MessageId.CLIENT_SHARE_CHUNK: {
                     var share = e.MessageAs<ClientShareChunk>();
 
-                    if (sender.Upload is null) {
-                        // ShareError did not send start message or it expired
+                    if (sender.Upload is null || sender.Upload.IsExpired) {
+                        sender.Send(new ServerShareError() {
+                            Token = share.Token,
+                            Error = ShareError.Expired
+                        });
+                        // let update timer clean up the upload stream if it exists
+                        return;
                     }
 
                     if (!sender.Upload.Token.Equals(share.Token)) {
-                        // ShareError token does not belong to current upload
+                        sender.Send(new ServerShareError() {
+                            Token = share.Token,
+                            Error = ShareError.InvalidToken
+                        });
+                        // this is a chunk from a share other than the currenly active one
+                        return;
                     }
 
-                    if (sender.Upload.IsExpired) {
-                        // ShareError chunk took longer than 1 minute to arrive
-                    }
-
-                    await sender.Upload.Stream.WriteAsync(share.Content);
+                    await sender.Upload.WriteAsync(share.Content);
 
                     if (sender.Upload.IsComplete) {
-                        var stream = sender.Upload.Stream;
+                        try {
+                            string hashString = await sender.Upload.HashAsync();
 
-                        stream.Position = 0;
-
-                        byte[] hashBytes = await SHA256.HashDataAsync(stream);
-                        string hashString = Convert.ToBase64String(hashBytes);
-
-                        stream.Position = 0;
-
-                        if (!sender.Upload.FileHash.Equals(hashString)) {
-                            // ShareError hashed content does not match
-                        }
-
-                        using var ctx = await DbFactory.CreateDbContextAsync();
-                        Upload upload = await Uploads.Find(ctx, hashString);
-
-                        if (upload is null) {
-                            upload = new Upload() {
-                                FileHash = hashString,
-                                FileName = hashString.ToBase64URIString() + GetExtension(sender.Upload.MimeType)
-                            };
-
-                            using var fileStream = new FileStream(
-                                Path.Combine(directories.Uploads, upload.FileName),
-                                FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
-
-                            await stream.CopyToAsync(fileStream);
-                            await fileStream.FlushAsync();
-
-                            await Uploads.Add(ctx, upload);
-                        }
-
-                        await sender.DisposeUpload();
-
-                        Send((s) => s.Channel == sender.Channel,
-                            new ServerShareFile() {
-                                Sender = sender.Profile.Guid,
-                                Path = upload.FileName
+                            if (!sender.Upload.FileHash.Equals(hashString)) {
+                                sender.Send(new ServerShareError() {
+                                    Token = share.Token,
+                                    Error = ShareError.InvalidHash
+                                });
+                                return;
                             }
-                        );
+
+                            using var ctx = await DbFactory.CreateDbContextAsync();
+                            Upload upload = await Uploads.Find(ctx, hashString);
+
+                            if (upload is null) {
+                                upload = new Upload() {
+                                    FileHash = hashString,
+                                    FileName = hashString.ToBase64URIString() + GetExtension(sender.Upload.MimeType)
+                                };
+
+                                using var fileStream = new FileStream(
+                                    Path.Combine(directories.Uploads, upload.FileName),
+                                    FileMode.Create, FileAccess.Write, FileShare.None, 8192, true);
+
+                                await sender.Upload.CopyToAsync(fileStream);
+                                await fileStream.FlushAsync();
+
+                                await Uploads.Add(ctx, upload);
+                            }
+
+                            Send((s) => s.Channel == sender.Channel,
+                                new ServerShareFile() {
+                                    Sender = sender.Profile.Guid,
+                                    Path = upload.FileName
+                                }
+                            );
+                        }
+                        finally { await sender.DisposeUploadAsync(); }
                     }
                     break;
                 }

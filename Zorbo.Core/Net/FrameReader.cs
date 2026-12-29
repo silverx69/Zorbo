@@ -1,4 +1,5 @@
-﻿using System.Security.Cryptography;
+﻿using System.Buffers;
+using System.Security.Cryptography;
 using Zorbo.Data;
 
 namespace Zorbo.Net
@@ -51,18 +52,22 @@ namespace Zorbo.Net
             int length = (int)frame.Length;
 
             if (frame.IsMasked) {
-                byte[] mask = new byte[4];
-                RandomNumberGenerator.Fill(mask);
-                
-                await writer.WriteAsync(mask, cancellationToken);
-                frame.TotalSize += mask.Length;
+                byte[] buffer = ArrayPool<byte>.Shared.Rent(length + 4);
+                try {
+                    RandomNumberGenerator.Fill(buffer.AsSpan(0, 4));
 
-                for (int i = 0; i < length; i++)
-                    await writer.WriteAsync((byte)(input[i] ^ mask[i % 4]), cancellationToken);
+                    for (int i = 0; i < length; i++)
+                        buffer[i + 4] = (byte)(input[i] ^ buffer[i & 3]);
+
+                    await writer.WriteAsync(buffer, 0, length + 4, cancellationToken);
+
+                    frame.TotalSize += 4;
+                }
+                finally { ArrayPool<byte>.Shared.Return(buffer); }
             }
             else await writer.WriteAsync(input, 0, length, cancellationToken);
 
-            frame.TotalSize += frame.Length;
+            frame.TotalSize += length;
         }
 
         public static Task<Frame> ReadAsync(byte[] input, CancellationToken cancellationToken = default) {
