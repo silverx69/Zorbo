@@ -47,7 +47,7 @@ namespace Zorbo.Tests.Net
         public void ResponseHeader_And_ParseResponseHeaders_RoundTrip() {
             byte[] bytes = HttpHelper.ResponseHeaderBytes(
                 HttpStatusCode.OK,
-                server: "ZorboTest",
+                new KeyValuePair<string, string>("Server", "ZorboTest"),
                 new KeyValuePair<string, string>("Content-Type", "image/png"),
                 new KeyValuePair<string, string>("Content-Length", "128"));
 

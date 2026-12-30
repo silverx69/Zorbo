@@ -5,7 +5,7 @@ using Zorbo.Chat.Messages;
 using Zorbo.Compression;
 using Zorbo.Data;
 
-namespace Zorbo.Tests.Chat
+namespace Zorbo.Tests.Core
 {
     public class ZlibAndHashlinksTests
     {

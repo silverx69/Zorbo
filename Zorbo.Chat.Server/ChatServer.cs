@@ -2,8 +2,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using System.Buffers;
-using System.IO.Compression;
-using System.IO.Pipes;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Zorbo.Chat.Messages;
@@ -383,6 +381,7 @@ namespace Zorbo.Chat.Server
 
                     if (e.Headers.TryGetValue("ACCEPT-ENCODING", out string encoding)) {
                         if (encoding.Contains("gzip")) {
+                            // other validation is needed
                             gzip = true;
                             headers.Add("Content-Encoding", "gzip");
                         }

@@ -8,9 +8,15 @@
 
         public bool IsBinary => OpCode == OpCode.Binary;
 
-        public bool IsMasked { get; set; }
-
         public bool IsFinal { get; set; } = true;
+
+        public bool RSV1 { get; set; }
+
+        public bool RSV2 { get; set; }
+
+        public bool RSV3 { get; set; }
+
+        public bool IsMasked { get; set; }
 
         public bool Incomplete { get; set; }
 

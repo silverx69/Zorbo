@@ -20,17 +20,11 @@ namespace Zorbo.Net
         public Dictionary<string, string> Headers { get; } = [];
     }
 
-    public partial class HttpHelper
-    {
+    public partial class HttpHelper {
         const string FIXED_HASH =
             "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
-        const string RESPONSE_TEMPLATE =
-            "HTTP/1.1 {0} {1}\r\n" +
-            "Server: {2}\r\n" +
-            "Access-Control-Allow-Origin: *\r\n" +
-            "Connection: keep-alive\r\n";
-
+        const string RESPONSE_TEMPLATE = "HTTP/1.1 {0} {1}\r\n";
 
         const string UPGRADE_TEMPLATE =
             "GET {1} HTTP/1.1\r\n" +
@@ -46,6 +40,11 @@ namespace Zorbo.Net
             "Connection: Upgrade\r\n" +
             "Sec-WebSocket-Accept: {0}\r\n";
 
+        static readonly KeyValuePair<string, string>[] DefaultResponseHeaders = [
+            new("Server", "Zorbo"),
+            new("Connection", "keep-alive"),
+            new("Access-Control-Allow-Origin", "*")
+        ];
 
         public static string GetAcceptKeyHash(Guid guid) {
             return GetAcceptKeyHash(Convert.ToBase64String(guid.ToByteArray()));
@@ -94,29 +93,31 @@ namespace Zorbo.Net
             return response;
         }
 
-        public static string ResponseHeader(HttpStatusCode code, string server = "Zorbo", params KeyValuePair<string, string>[] extra_headers) {
-            var sb = new StringBuilder(RESPONSE_TEMPLATE);
+        public static string ResponseHeader(HttpStatusCode code, params KeyValuePair<string, string>[] extra_headers) {
+            var sb = new StringBuilder();
+            sb.AppendFormat(RESPONSE_TEMPLATE, (int)code, code);
 
-            foreach (var extra in extra_headers)
-                sb.AppendFormat("{0}: {1}\r\n", extra.Key, extra.Value);
+            foreach (var header in extra_headers.UnionBy(DefaultResponseHeaders, x => x.Key))
+                sb.AppendFormat("{0}: {1}\r\n", header.Key, header.Value);
 
             sb.Append("\r\n");
-            return sb.ToStringFormat((int)code, code, server);
+            return sb.ToString();
         }
 
-        public static byte[] ResponseHeaderBytes(HttpStatusCode code, string server = "Zorbo", params KeyValuePair<string, string>[] extra_headers) {
-            return Encoding.UTF8.GetBytes(ResponseHeader(code, server, extra_headers));
+        public static byte[] ResponseHeaderBytes(HttpStatusCode code, params KeyValuePair<string, string>[] extra_headers) {
+            return Encoding.UTF8.GetBytes(ResponseHeader(code, extra_headers));
         }
 
 
         public static string UpgradeWebSocketHeader(string host, string resource, string key, params KeyValuePair<string, string>[] extra_headers) {
-            var sb = new StringBuilder(UPGRADE_TEMPLATE);
+            var sb = new StringBuilder();
+            sb.AppendFormat(UPGRADE_TEMPLATE, host, resource, key);
 
-            foreach (var extra in extra_headers)
-                sb.AppendFormat("{0}: {1}\r\n", extra.Key, extra.Value);
+            foreach (var header in extra_headers)
+                sb.AppendFormat("{0}: {1}\r\n", header.Key, header.Value);
 
             sb.Append("\r\n");
-            return sb.ToStringFormat(host, resource, key);
+            return sb.ToString();
         }
 
         public static byte[] UpgradeWebSocketHeaderBytes(string host, string key, params KeyValuePair<string, string>[] extra_headers) {
@@ -136,13 +137,14 @@ namespace Zorbo.Net
         }
 
         public static string AcceptWebSocketHeader(string key, params KeyValuePair<string, string>[] extra_headers) {
-            var sb = new StringBuilder(ACCEPT_TEMPLATE);
+            var sb = new StringBuilder();
+            sb.AppendFormat(ACCEPT_TEMPLATE, GetAcceptKeyHash(key));
 
-            foreach (var extra in extra_headers)
-                sb.AppendFormat("{0}: {1}\r\n", extra.Key, extra.Value);
+            foreach (var header in extra_headers)
+                sb.AppendFormat("{0}: {1}\r\n", header.Key, header.Value);
 
             sb.Append("\r\n");
-            return sb.ToStringFormat(GetAcceptKeyHash(key));
+            return sb.ToString();
         }
 
         public static byte[] AcceptWebSocketHeaderBytes(Guid guid, params KeyValuePair<string, string>[] extra_headers) {

@@ -289,8 +289,8 @@ namespace Zorbo
             listener.Listen();
             listener.BeginAccept();
             
-            TestTcpClientToZorboSocket();
-            TestWebSocketToZorboSocket();
+            //TestTcpClientToZorboSocket();
+            //TestWebSocketToZorboSocket();
             TestZorboSocketToZorboSocket();
         }
 
@@ -396,58 +396,58 @@ namespace Zorbo
             ArrayPool<byte>.Shared.Return(buffer);
         }
 
-static async void TestZorboSocketToZorboSocket() {
+        static async void TestZorboSocketToZorboSocket() {
 
-    // start client as zorbosocket
-    var client = new ZorboSocket();
-            
-    // start client as clientwebsocket (browser compatible)
-    //var client = new ZorboWebClient();
+            // start client as zorbosocket
+            var client = new ZorboSocket();
 
-    //client.Connected += Client_Connected;
-    //client.Rejected += Client_Rejected;
-    //client.Received += Client_Received;
-    client.Exception += Client_Exception;
-    //client.Disconnected += Client_Disconnected;
+            // start client as clientwebsocket (browser compatible)
+            //var client = new ZorboWebClient();
 
-    // accept self-signed certificates
-    client.CertificateCallback = Certificates.SelfSignedValidationCallback;
-            
-    int count = -1;
-    while (++count < 20) {
-        // connect as a websocket
-        await client.ConnectAsync(new Uri($"tcps://[::1]:{listener.LocalEndPoint.Port}"));
+            //client.Connected += Client_Connected;
+            //client.Rejected += Client_Rejected;
+            //client.Received += Client_Received;
+            client.Exception += Client_Exception;
+            //client.Disconnected += Client_Disconnected;
 
-        Console.WriteLine("ZorboSocket connected.");
+            // accept self-signed certificates
+            client.CertificateCallback = Certificates.SelfSignedValidationCallback;
 
-        await client.SendAsync(OBJ1);
+            int count = -1;
+            while (++count < 20) {
+                // connect as a websocket
+                await client.ConnectAsync(new Uri($"tcps://[::1]:{listener.LocalEndPoint.Port}"));
 
-        var response = client.ReceiveAsync();
-        var response2 = client.ReceiveAsync();
+                Console.WriteLine("ZorboSocket connected.");
 
-        Debug.Assert(response != response2);
+                await client.SendAsync(OBJ1);
 
-        //Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
+                var response = client.ReceiveAsync();
+                var response2 = client.ReceiveAsync();
 
-        //await Task.Delay(1000);
-        Task.WaitAny(response, response2);
-        //Task.WaitAll(response, response2);
+                Debug.Assert(response != response2);
 
-        await client.DisconnectAsync();
+                //Console.WriteLine("ZorboSocket received message.\r\n{0}", JsonSerializer.Serialize(response.Message));
 
-        var result = await response;
-        Console.WriteLine(result == null ? "Receive interrupted." : "Receive completed.");
+                //await Task.Delay(1000);
+                Task.WaitAny(response, response2);
+                //Task.WaitAll(response, response2);
 
-        var result2 = await response2;
-        Console.WriteLine(result2 == null ? "Receive2 interrupted." : "Receive2 completed.");
+                await client.DisconnectAsync();
 
-        Console.WriteLine("ZorboSocket disconnected.");
+                var result = await response;
+                Console.WriteLine(result == null ? "Receive interrupted." : "Receive completed.");
 
-        await Task.Delay(1000);
-    }
+                var result2 = await response2;
+                Console.WriteLine(result2 == null ? "Receive2 interrupted." : "Receive2 completed.");
 
-    await client.DisposeAsync();
-}
+                Console.WriteLine("ZorboSocket disconnected.");
+
+                await Task.Delay(1000);
+            }
+
+            await client.DisposeAsync();
+        }
 
         #region " Listener Event Handlers "
 
