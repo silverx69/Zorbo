@@ -391,7 +391,7 @@ namespace Zorbo.Chat.Server
                         finfo.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, sender.FragmentSize, true);
 
                     headers.Add("Content-Length", stream.Length.ToString());
-                    sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.OK, extra_headers: [.. headers]));
+                    sender.Send((Raw)HttpHelper.ResponseHeaderBytes(HttpStatusCode.OK, [.. headers]));
 
                     if (e.Method == "GET") {
                         byte[] buffer = ArrayPool<byte>.Shared.Rent(sender.FragmentSize);

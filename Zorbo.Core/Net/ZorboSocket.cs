@@ -224,6 +224,7 @@ namespace Zorbo.Net
             isClosing = false;
             activeOpenTask = null;
             activeCloseTask = null;
+            continueMessage = false;
             writeQueue ??= [];
             acceptTokenSource ??= new CancellationTokenSource();
             readTokenSource ??= new CancellationTokenSource();
@@ -662,9 +663,8 @@ namespace Zorbo.Net
                     await WriteDgramAsync(writer, endpoint);
                 }
                 else if (msg is Raw raw) {
-                    Memory<byte> memory = raw.Data.AsMemory(raw.Index, raw.Count);
-                    await GetSocketStream().WriteAsync(memory);
-                    Monitor.AddOutput(memory.Length);
+                    await GetSocketStream().WriteAsync(raw.Data.AsMemory(raw.Index, raw.Count));
+                    Monitor.AddOutput(raw.Count);
                 }
                 else {
                     OpCode opCode;
@@ -687,7 +687,7 @@ namespace Zorbo.Net
                         await Converter.WriteAsync(writer, msg, type);
                     }
 
-                    await WriteFrameAsync(writer, opCode);
+                    await WriteMessageAsync(writer, opCode);
                 }
             }
             catch (IOException) when (isClosing) { }
@@ -703,7 +703,7 @@ namespace Zorbo.Net
             catch (Exception ex) { OnException(ex); }
         }
 
-        protected virtual async Task WriteFrameAsync(ZBinaryWriter writer, OpCode opCode) {
+        protected virtual async Task WriteMessageAsync(ZBinaryWriter writer, OpCode opCode) {
             var frame = new Frame() {
                 OpCode = opCode,
                 IsMasked = isClient && !noMaskEnabled,
@@ -750,7 +750,7 @@ namespace Zorbo.Net
                 if (isReading)
                     throw new InvalidOperationException("Receive loop has already been initiated.");
 
-                if (activeReadTask is not null && activeReadTask.IsCompleted)
+                if (activeReadTask is not null && !activeReadTask.IsCompleted)
                     throw new InvalidOperationException("An asynchronous receive operation is already in progress.");
 
                 isReading = true;
@@ -773,12 +773,12 @@ namespace Zorbo.Net
 
                 Task<MessageResult> newTask;
 
-                if (activeReadTask is null || activeReadTask.IsCompleted)
-                    newTask = ReceiveAsyncInternal();
-                else
+                if (activeReadTask is not null && !activeReadTask.IsCompleted)
                     newTask = activeReadTask
                         .ContinueWith((t) => ReceiveAsyncInternal(), TaskScheduler.Default)
                         .Unwrap();
+                else 
+                    newTask = ReceiveAsyncInternal();
 
                 activeReadTask = newTask;
                 return newTask;
@@ -823,7 +823,6 @@ namespace Zorbo.Net
             catch (OperationCanceledException) { }
             catch (Exception ex) { OnException(ex); }
             finally { ArrayPool<byte>.Shared.Return(buffer); }
-
             return null;
         }
 
@@ -1063,7 +1062,8 @@ namespace Zorbo.Net
                 throw new ZorboSocketException(CloseStatus.InvalidPayloadData, "HTTP requests are not supported on this socket.");
             }
 
-            using var content = new ZBinaryReader();
+            ZBinaryReader content = null;
+
             if (request.Method == "POST") {
                 if (request.Headers.TryGetValue("CONTENT-LENGTH", out string len)) {
 
@@ -1079,6 +1079,7 @@ namespace Zorbo.Net
 
                     byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
                     try {
+                        content = new ZBinaryReader();
                         Memory<byte> memory = buffer.AsMemory(0, length);
 
                         await reader.ReadExactlyAsync(memory, readTokenSource.Token);
@@ -1086,9 +1087,11 @@ namespace Zorbo.Net
 
                         Monitor.AddInput(length);
                     }
+                    catch { content.Dispose(); throw; }
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
                 }
             }
+
             OnHttpRequestReceived(content, request);
         }
 
@@ -1112,23 +1115,23 @@ namespace Zorbo.Net
             IsWebSocket = true;
             handshake = Handshake.Finished;
 
-            Dictionary<string, string> extra_headers = [];
+            Dictionary<string, string> headers = [];
 
             if (request.Headers.TryGetValue("ORIGIN", out string origin)) {
-                extra_headers.Add("Access-Control-Allow-Origin", origin);
-                extra_headers.Add("Access-Control-Allow-Credentials", "true");
-                extra_headers.Add("Access-Control-Allow-Headers", "content-type");
+                headers.Add("Access-Control-Allow-Origin", origin);
+                headers.Add("Access-Control-Allow-Credentials", "true");
+                headers.Add("Access-Control-Allow-Headers", "content-type");
             }
 
             if (request.Headers.TryGetValue("SEC-WEBSOCKET-EXTENSIONS", out string ext)) {
                 if (ext.Contains("no-masking", StringComparison.OrdinalIgnoreCase)) {
                     noMaskEnabled = true;
-                    extra_headers.Add("Sec-WebSocket-Extensions", "no-masking");
+                    headers.Add("Sec-WebSocket-Extensions", "no-masking");
                 }
             }
 
             UpdateUri();
-            await SendWebSocketAccept([.. extra_headers]);
+            await SendWebSocketAccept([.. headers]);
         }
 
         // This is called from ConnectAsyncInternal()
@@ -1222,8 +1225,9 @@ namespace Zorbo.Net
         }
 
         protected virtual async void OnHttpRequestReceived(ZBinaryReader content, RequestMetadata request) {
-            content.Position = 0;
+            content?.Position = 0;
             await (HttpRequest?.Invoke(this, new(request, content)) ?? Task.CompletedTask);
+            content?.Dispose();
         }
 
         protected virtual async void OnException(Exception ex, bool close = true) {
